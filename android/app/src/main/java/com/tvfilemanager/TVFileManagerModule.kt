@@ -264,7 +264,7 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun scanVideosInPath(rootPath: String, promise: Promise) {
+    fun scanVideosInPath(rootPath: String, includeHidden: Boolean, promise: Promise) {
         ioExecutor.execute {
             try {
                 val root = File(rootPath)
@@ -273,7 +273,7 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
                     return@execute
                 }
                 val videos = ArrayList<File>()
-                collectMatchingFiles(root, VIDEO_EXTENSIONS, videos, maxDepth = 10)
+                collectMatchingFiles(root, VIDEO_EXTENSIONS, videos, maxDepth = 10, includeHidden = includeHidden)
                 videos.sortWith(compareBy({ it.parentFile?.absolutePath?.lowercase(Locale.ROOT) ?: "" }, { it.name.lowercase(Locale.ROOT) }))
 
                 val arr = Arguments.createArray()
@@ -300,7 +300,7 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
                     return@execute
                 }
                 val apks = ArrayList<File>()
-                collectMatchingFiles(root, setOf("apk"), apks, maxDepth = 6)
+                collectMatchingFiles(root, setOf("apk"), apks, maxDepth = 6, includeHidden = true)
                 apks.sortByDescending { it.lastModified() }
 
                 val pm = reactContext.packageManager
@@ -330,17 +330,19 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
         extensions: Set<String>,
         out: MutableList<File>,
         maxDepth: Int,
-        depth: Int = 0
+        depth: Int = 0,
+        includeHidden: Boolean = true
     ) {
         if (depth > maxDepth || !dir.canRead()) return
         val name = dir.name
-        if (depth > 0 && (name.startsWith(".") || name == "Android" && depth == 1)) {
+        if (depth > 0 && ((!includeHidden && name.startsWith(".")) || (name == "Android" && depth == 1))) {
             return
         }
         val children = dir.listFiles() ?: return
         for (child in children) {
+            if (!includeHidden && child.name.startsWith(".")) continue
             if (child.isDirectory) {
-                collectMatchingFiles(child, extensions, out, maxDepth, depth + 1)
+                collectMatchingFiles(child, extensions, out, maxDepth, depth + 1, includeHidden)
             } else {
                 val ext = child.extension.lowercase(Locale.ROOT)
                 if (ext in extensions) {

@@ -23,11 +23,13 @@ export const FileManagerAPI = {
   getStorageVolumes: (): Promise<StorageVolume[]> =>
     NativeFM.getStorageVolumes(),
 
-  listDirectory: (dirPath: string, showHidden = false): Promise<FileItem[]> =>
+  listDirectory: (dirPath: string, showHidden = true): Promise<FileItem[]> =>
     NativeFM.listDirectory(dirPath, showHidden),
 
-  scanVideosInPath: (rootPath: string): Promise<VideoItem[]> =>
-    NativeFM.scanVideosInPath(rootPath),
+  scanVideosInPath: (
+    rootPath: string,
+    includeHidden = true,
+  ): Promise<VideoItem[]> => NativeFM.scanVideosInPath(rootPath, includeHidden),
 
   scanApksInPath: (rootPath: string): Promise<ApkItem[]> =>
     NativeFM.scanApksInPath(rootPath),

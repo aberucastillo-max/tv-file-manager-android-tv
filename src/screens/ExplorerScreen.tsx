@@ -42,6 +42,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [sortKey, setSortKey] = useState<SortKey>('name');
   const [sortAsc, setSortAsc] = useState(true);
+  const [showHidden, setShowHidden] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [contextItem, setContextItem] = useState<FileItem | null>(null);
   const [promptMode, setPromptMode] = useState<'newFolder' | 'rename' | null>(null);
@@ -52,7 +53,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
   const loadDirectory = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await FileManagerAPI.listDirectory(currentPath, false);
+      const list = await FileManagerAPI.listDirectory(currentPath, showHidden);
       setItems(list);
     } catch (e: any) {
       setStatusMessage(`No se pudo abrir la carpeta: ${e?.message || 'Error'}`);
@@ -60,7 +61,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [currentPath]);
+  }, [currentPath, showHidden]);
 
   useEffect(() => {
     loadDirectory();
@@ -342,6 +343,14 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
 
         <TVFocusable onPress={() => setSortAsc(s => !s)} style={styles.toolBtn}>
           <Text style={styles.toolBtnText}>{sortAsc ? '↑ A-Z' : '↓ Z-A'}</Text>
+        </TVFocusable>
+
+        <TVFocusable
+          onPress={() => setShowHidden(h => !h)}
+          style={styles.toolBtn}>
+          <Text style={styles.toolBtnText}>
+            {showHidden ? '👁 Ocultos: SÍ' : '🙈 Ocultos: NO'}
+          </Text>
         </TVFocusable>
 
         <TVFocusable

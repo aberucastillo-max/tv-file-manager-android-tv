@@ -44,6 +44,7 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
   );
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
+  const [includeHidden, setIncludeHidden] = useState(true);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -67,14 +68,17 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
     setLoading(true);
     setSelectedFolder('ALL');
     try {
-      const found = await FileManagerAPI.scanVideosInPath(activeVolume.path);
+      const found = await FileManagerAPI.scanVideosInPath(
+        activeVolume.path,
+        includeHidden,
+      );
       setVideos(found);
     } catch {
       setVideos([]);
     } finally {
       setLoading(false);
     }
-  }, [activeVolume]);
+  }, [activeVolume, includeHidden]);
 
   useEffect(() => {
     scanVolume();
@@ -141,6 +145,13 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
             onPress={() => handlePlayEntireDisk(true)}
             style={styles.toolBtn}>
             <Text style={styles.toolBtnText}>🔀 Aleatorio</Text>
+          </TVFocusable>
+          <TVFocusable
+            onPress={() => setIncludeHidden(h => !h)}
+            style={styles.toolBtn}>
+            <Text style={styles.toolBtnText}>
+              {includeHidden ? '👁 Ocultos: SÍ' : '🙈 Ocultos: NO'}
+            </Text>
           </TVFocusable>
           <TVFocusable onPress={scanVolume} style={styles.toolBtn}>
             <Text style={styles.toolBtnText}>↻ Re-escanear</Text>
