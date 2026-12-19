@@ -1,0 +1,768 @@
+package com.tvfilemanager
+
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.hardware.usb.UsbManager
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.os.storage.StorageManager
+import android.provider.Settings
+import android.util.Base64
+import android.util.LruCache
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.facebook.react.bridge.*
+import com.facebook.react.modules.core.DeviceEventManagerModule
+import java.io.*
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.zip.ZipInputStream
+
+class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
+    ReactContextBaseJavaModule(reactContext), LifecycleEventListener {
+
+    private val ioExecutor = Executors.newFixedThreadPool(4)
+    private val thumbExecutor = Executors.newFixedThreadPool(3)
+
+    // Strictly in-memory LRU cache (16 MB max) for thumbnails.
+    // Never persisted to disk — cleared on USB eject or app destroy.
+    private val thumbnailMemoryCache = object : LruCache<String, String>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: String): Int = value.length * 2
+    }
+
+    private var storageReceiverRegistered = false
+
+    private val storageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_MEDIA_UNMOUNTED ||
+                action == Intent.ACTION_MEDIA_EJECT ||
+                action == Intent.ACTION_MEDIA_REMOVED ||
+                action == UsbManager.ACTION_USB_DEVICE_DETACHED
+            ) {
+                thumbnailMemoryCache.evictAll()
+            }
+            val payload = Arguments.createMap().apply {
+                putString("action", action)
+                putString("path", intent.data?.path ?: "")
+                putDouble("timestamp", System.currentTimeMillis().toDouble())
+            }
+            sendEvent("onStorageChanged", payload)
+        }
+    }
+
+    init {
+        reactContext.addLifecycleEventListener(this)
+        registerStorageReceiver()
+    }
+
+    override fun getName(): String = "TVFileManager"
+
+    private fun registerStorageReceiver() {
+        if (storageReceiverRegistered) return
+        try {
+            val mediaFilter = IntentFilter().apply {
+                addAction(Intent.ACTION_MEDIA_MOUNTED)
+                addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+                addAction(Intent.ACTION_MEDIA_EJECT)
+                addAction(Intent.ACTION_MEDIA_REMOVED)
+                addDataScheme("file")
+            }
+            val usbFilter = IntentFilter().apply {
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                reactContext.registerReceiver(storageReceiver, mediaFilter, Context.RECEIVER_EXPORTED)
+                reactContext.registerReceiver(storageReceiver, usbFilter, Context.RECEIVER_EXPORTED)
+            } else {
+                reactContext.registerReceiver(storageReceiver, mediaFilter)
+                reactContext.registerReceiver(storageReceiver, usbFilter)
+            }
+            storageReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun sendEvent(eventName: String, params: WritableMap) {
+        if (reactContext.hasActiveReactInstance()) {
+            reactContext
+                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit(eventName, params)
+        }
+    }
+
+    @ReactMethod
+    fun addListener(eventName: String) {
+        // Required for NativeEventEmitter
+    }
+
+    @ReactMethod
+    fun removeListeners(count: Int) {
+        // Required for NativeEventEmitter
+    }
+
+    @ReactMethod
+    fun hasStoragePermission(promise: Promise) {
+        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                reactContext,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        promise.resolve(granted)
+    }
+
+    @ReactMethod
+    fun requestStoragePermission(promise: Promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (Environment.isExternalStorageManager()) {
+                    promise.resolve(true)
+                    return
+                }
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:${reactContext.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(intent)
+                promise.resolve(false)
+            } else {
+                promise.resolve(true)
+            }
+        } catch (e: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(fallback)
+                promise.resolve(false)
+            } catch (ex: Exception) {
+                promise.reject("PERM_ERROR", ex.message, ex)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun getStorageVolumes(promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val result = Arguments.createArray()
+                val seenPaths = HashSet<String>()
+
+                val sm = reactContext.getSystemService(Context.STORAGE_SERVICE) as StorageManager
+                for (vol in sm.storageVolumes) {
+                    val dir: File? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        vol.directory
+                    } else {
+                        try {
+                            val method = vol.javaClass.getMethod("getPathFile")
+                            method.invoke(vol) as? File
+                        } catch (_: Exception) {
+                            if (vol.isPrimary) Environment.getExternalStorageDirectory() else null
+                        }
+                    }
+
+                    if (dir != null && dir.exists() && dir.canRead()) {
+                        val path = dir.absolutePath
+                        if (seenPaths.add(path)) {
+                            val label = vol.getDescription(reactContext)
+                                ?: if (vol.isPrimary) "Almacenamiento interno" else dir.name
+                            result.pushMap(buildVolumeMap(path, label, vol.isRemovable, vol.isPrimary))
+                        }
+                    }
+                }
+
+                // Fallback scan for Android TV USB mounts under /storage and /mnt/media_rw
+                val mountParents = listOf(File("/storage"), File("/mnt/media_rw"), File("/mnt/usb_storage"))
+                for (parent in mountParents) {
+                    if (!parent.exists() || !parent.isDirectory) continue
+                    val children = parent.listFiles() ?: continue
+                    for (child in children) {
+                        if (!child.isDirectory || !child.canRead()) continue
+                        val name = child.name
+                        if (name == "emulated" || name == "self" || name == "enc_emulated") continue
+                        val path = child.absolutePath
+                        if (seenPaths.add(path)) {
+                            result.pushMap(buildVolumeMap(path, "Disco USB ($name)", true, false))
+                        }
+                    }
+                }
+
+                // Ensure internal storage is always present
+                val internal = Environment.getExternalStorageDirectory()
+                if (internal.exists() && seenPaths.add(internal.absolutePath)) {
+                    result.pushMap(
+                        buildVolumeMap(internal.absolutePath, "Almacenamiento interno", false, true)
+                    )
+                }
+
+                promise.resolve(result)
+            } catch (e: Exception) {
+                promise.reject("STORAGE_ERROR", e.message, e)
+            }
+        }
+    }
+
+    private fun buildVolumeMap(
+        path: String,
+        label: String,
+        isRemovable: Boolean,
+        isPrimary: Boolean
+    ): WritableMap {
+        var totalBytes = 0L
+        var freeBytes = 0L
+        try {
+            val stat = StatFs(path)
+            totalBytes = stat.totalBytes
+            freeBytes = stat.availableBytes
+        } catch (_: Exception) {
+        }
+        return Arguments.createMap().apply {
+            putString("id", path)
+            putString("label", label)
+            putString("path", path)
+            putBoolean("isRemovable", isRemovable)
+            putBoolean("isPrimary", isPrimary)
+            putDouble("totalBytes", totalBytes.toDouble())
+            putDouble("freeBytes", freeBytes.toDouble())
+            putDouble("usedBytes", (totalBytes - freeBytes).coerceAtLeast(0L).toDouble())
+        }
+    }
+
+    @ReactMethod
+    fun listDirectory(dirPath: String, showHidden: Boolean, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val dir = File(dirPath)
+                if (!dir.exists() || !dir.isDirectory) {
+                    promise.reject("NOT_FOUND", "Directory does not exist: $dirPath")
+                    return@execute
+                }
+                val files = dir.listFiles() ?: emptyArray()
+                val arr = Arguments.createArray()
+                for (f in files) {
+                    if (!showHidden && f.name.startsWith(".")) continue
+                    arr.pushMap(fileToMap(f))
+                }
+                promise.resolve(arr)
+            } catch (e: Exception) {
+                promise.reject("LIST_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun scanVideosInPath(rootPath: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val root = File(rootPath)
+                if (!root.exists()) {
+                    promise.resolve(Arguments.createArray())
+                    return@execute
+                }
+                val videos = ArrayList<File>()
+                collectMatchingFiles(root, VIDEO_EXTENSIONS, videos, maxDepth = 10)
+                videos.sortWith(compareBy({ it.parentFile?.absolutePath?.lowercase(Locale.ROOT) ?: "" }, { it.name.lowercase(Locale.ROOT) }))
+
+                val arr = Arguments.createArray()
+                for (v in videos) {
+                    val map = fileToMap(v)
+                    map.putString("folderName", v.parentFile?.name ?: "")
+                    map.putString("folderPath", v.parentFile?.absolutePath ?: "")
+                    arr.pushMap(map)
+                }
+                promise.resolve(arr)
+            } catch (e: Exception) {
+                promise.reject("SCAN_VIDEO_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun scanApksInPath(rootPath: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val root = File(rootPath)
+                if (!root.exists()) {
+                    promise.resolve(Arguments.createArray())
+                    return@execute
+                }
+                val apks = ArrayList<File>()
+                collectMatchingFiles(root, setOf("apk"), apks, maxDepth = 6)
+                apks.sortByDescending { it.lastModified() }
+
+                val pm = reactContext.packageManager
+                val arr = Arguments.createArray()
+                for (apk in apks) {
+                    val map = fileToMap(apk)
+                    try {
+                        @Suppress("DEPRECATION")
+                        val info = pm.getPackageArchiveInfo(apk.absolutePath, 0)
+                        if (info != null) {
+                            map.putString("packageName", info.packageName ?: "")
+                            map.putString("versionName", info.versionName ?: "")
+                        }
+                    } catch (_: Exception) {
+                    }
+                    arr.pushMap(map)
+                }
+                promise.resolve(arr)
+            } catch (e: Exception) {
+                promise.reject("SCAN_APK_ERROR", e.message, e)
+            }
+        }
+    }
+
+    private fun collectMatchingFiles(
+        dir: File,
+        extensions: Set<String>,
+        out: MutableList<File>,
+        maxDepth: Int,
+        depth: Int = 0
+    ) {
+        if (depth > maxDepth || !dir.canRead()) return
+        val name = dir.name
+        if (depth > 0 && (name.startsWith(".") || name == "Android" && depth == 1)) {
+            return
+        }
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            if (child.isDirectory) {
+                collectMatchingFiles(child, extensions, out, maxDepth, depth + 1)
+            } else {
+                val ext = child.extension.lowercase(Locale.ROOT)
+                if (ext in extensions) {
+                    out.add(child)
+                }
+            }
+        }
+    }
+
+    /**
+     * Generates a lightweight thumbnail purely in RAM (base64 data URI).
+     * Never saves any thumbnail or video data to disk.
+     */
+    @ReactMethod
+    fun getMediaThumbnail(
+        filePath: String,
+        isVideo: Boolean,
+        maxWidth: Int,
+        maxHeight: Int,
+        promise: Promise
+    ) {
+        val cacheKey = "$filePath|${maxWidth}x$maxHeight"
+        thumbnailMemoryCache.get(cacheKey)?.let { cached ->
+            promise.resolve(cached)
+            return
+        }
+
+        thumbExecutor.execute {
+            var bitmap: Bitmap? = null
+            try {
+                val file = File(filePath)
+                if (!file.exists() || !file.canRead()) {
+                    promise.resolve(null)
+                    return@execute
+                }
+
+                bitmap = if (isVideo) {
+                    extractVideoFrameInMemory(filePath, maxWidth, maxHeight)
+                } else {
+                    decodeSampledImageInMemory(filePath, maxWidth, maxHeight)
+                }
+
+                if (bitmap == null) {
+                    promise.resolve(null)
+                    return@execute
+                }
+
+                val baos = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+                val base64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                val dataUri = "data:image/jpeg;base64,$base64"
+                thumbnailMemoryCache.put(cacheKey, dataUri)
+                promise.resolve(dataUri)
+            } catch (_: Exception) {
+                promise.resolve(null)
+            } finally {
+                bitmap?.recycle()
+            }
+        }
+    }
+
+    private fun extractVideoFrameInMemory(filePath: String, maxWidth: Int, maxHeight: Int): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(filePath)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            // Seek to ~10% of duration (or 2 seconds) for a meaningful preview frame
+            val timeUs = when {
+                durationMs > 20_000L -> (durationMs * 100L).coerceAtMost(15_000_000L)
+                durationMs > 2_000L -> 1_500_000L
+                else -> 0L
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    timeUs,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    maxWidth,
+                    maxHeight
+                )
+            } else {
+                val raw = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                raw?.let { scaleBitmapKeepingAspect(it, maxWidth, maxHeight) }
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun decodeSampledImageInMemory(filePath: String, reqWidth: Int, reqHeight: Int): Bitmap? {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(filePath, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+
+        var inSampleSize = 1
+        val halfH = opts.outHeight / 2
+        val halfW = opts.outWidth / 2
+        while (halfH / inSampleSize >= reqHeight && halfW / inSampleSize >= reqWidth) {
+            inSampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val decoded = BitmapFactory.decodeFile(filePath, decodeOpts) ?: return null
+        return scaleBitmapKeepingAspect(decoded, reqWidth, reqHeight)
+    }
+
+    private fun scaleBitmapKeepingAspect(src: Bitmap, maxW: Int, maxH: Int): Bitmap {
+        if (src.width <= maxW && src.height <= maxH) return src
+        val ratio = minOf(maxW.toFloat() / src.width, maxH.toFloat() / src.height)
+        val w = (src.width * ratio).toInt().coerceAtLeast(1)
+        val h = (src.height * ratio).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(src, w, h, true)
+        if (scaled != src) src.recycle()
+        return scaled
+    }
+
+    @ReactMethod
+    fun clearMemoryCache(promise: Promise) {
+        thumbnailMemoryCache.evictAll()
+        promise.resolve(true)
+    }
+
+    @ReactMethod
+    fun copyFile(sourcePath: String, destDirPath: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val src = File(sourcePath)
+                val destDir = File(destDirPath)
+                if (!src.exists()) {
+                    promise.reject("SRC_MISSING", "Source not found: $sourcePath")
+                    return@execute
+                }
+                if (!destDir.exists()) destDir.mkdirs()
+                val target = resolveUniqueTarget(destDir, src.name)
+                copyRecursive(src, target)
+                promise.resolve(target.absolutePath)
+            } catch (e: Exception) {
+                promise.reject("COPY_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun moveFile(sourcePath: String, destDirPath: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val src = File(sourcePath)
+                val destDir = File(destDirPath)
+                if (!src.exists()) {
+                    promise.reject("SRC_MISSING", "Source not found: $sourcePath")
+                    return@execute
+                }
+                if (!destDir.exists()) destDir.mkdirs()
+                val target = resolveUniqueTarget(destDir, src.name)
+                if (src.renameTo(target)) {
+                    promise.resolve(target.absolutePath)
+                } else {
+                    // Cross-volume move (e.g. Internal <-> USB)
+                    copyRecursive(src, target)
+                    src.deleteRecursively()
+                    promise.resolve(target.absolutePath)
+                }
+            } catch (e: Exception) {
+                promise.reject("MOVE_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun deleteFile(targetPath: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val target = File(targetPath)
+                if (!target.exists()) {
+                    promise.resolve(true)
+                    return@execute
+                }
+                val deleted = target.deleteRecursively()
+                promise.resolve(deleted)
+            } catch (e: Exception) {
+                promise.reject("DELETE_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun renameFile(targetPath: String, newName: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val src = File(targetPath)
+                val parent = src.parentFile
+                if (!src.exists() || parent == null) {
+                    promise.reject("NOT_FOUND", "File not found: $targetPath")
+                    return@execute
+                }
+                val dst = File(parent, newName.trim())
+                if (dst.exists()) {
+                    promise.reject("EXISTS", "Target name already exists")
+                    return@execute
+                }
+                if (src.renameTo(dst)) {
+                    promise.resolve(dst.absolutePath)
+                } else {
+                    promise.reject("RENAME_ERROR", "Could not rename file")
+                }
+            } catch (e: Exception) {
+                promise.reject("RENAME_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun createFolder(parentPath: String, folderName: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val folder = File(parentPath, folderName.trim())
+                if (folder.exists()) {
+                    promise.reject("EXISTS", "Folder already exists")
+                    return@execute
+                }
+                if (folder.mkdirs()) {
+                    promise.resolve(folder.absolutePath)
+                } else {
+                    promise.reject("MKDIR_ERROR", "Failed to create folder")
+                }
+            } catch (e: Exception) {
+                promise.reject("MKDIR_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun extractZip(zipPath: String, destDirPath: String, promise: Promise) {
+        ioExecutor.execute {
+            try {
+                val zipFile = File(zipPath)
+                val destDir = File(destDirPath, zipFile.nameWithoutExtension)
+                if (!destDir.exists()) destDir.mkdirs()
+                val destCanonical = destDir.canonicalPath
+
+                ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+                    val buffer = ByteArray(8192)
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val outFile = File(destDir, entry.name)
+                        // Prevent Zip Slip
+                        if (!outFile.canonicalPath.startsWith(destCanonical + File.separator)) {
+                            throw SecurityException("Invalid ZIP entry: ${entry.name}")
+                        }
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos ->
+                                var count: Int
+                                while (zis.read(buffer).also { count = it } != -1) {
+                                    fos.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+                promise.resolve(destDir.absolutePath)
+            } catch (e: Exception) {
+                promise.reject("ZIP_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun installApk(apkPath: String, promise: Promise) {
+        try {
+            val file = File(apkPath)
+            if (!file.exists()) {
+                promise.reject("APK_NOT_FOUND", "APK file not found: $apkPath")
+                return
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !reactContext.packageManager.canRequestPackageInstalls()
+            ) {
+                val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                    data = Uri.parse("package:${reactContext.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(settingsIntent)
+                promise.resolve("PERMISSION_REQUIRED")
+                return
+            }
+
+            val apkUri = FileProvider.getUriForFile(
+                reactContext,
+                "${reactContext.packageName}.fileprovider",
+                file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            reactContext.startActivity(intent)
+            promise.resolve("INSTALLING")
+        } catch (e: Exception) {
+            promise.reject("APK_INSTALL_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun openWithExternalPlayer(filePath: String, promise: Promise) {
+        try {
+            val file = File(filePath)
+            if (!file.exists()) {
+                promise.reject("FILE_NOT_FOUND", "Video file not found: $filePath")
+                return
+            }
+            val uri = FileProvider.getUriForFile(
+                reactContext,
+                "${reactContext.packageName}.fileprovider",
+                file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "video/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            reactContext.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("EXTERNAL_PLAYER_ERROR", e.message, e)
+        }
+    }
+
+    private fun copyRecursive(src: File, dst: File) {
+        if (src.isDirectory) {
+            if (!dst.exists()) dst.mkdirs()
+            src.listFiles()?.forEach { child ->
+                copyRecursive(child, File(dst, child.name))
+            }
+        } else {
+            FileInputStream(src).use { input ->
+                FileOutputStream(dst).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    var len: Int
+                    while (input.read(buf).also { len = it } > 0) {
+                        output.write(buf, 0, len)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveUniqueTarget(destDir: File, originalName: String): File {
+        var candidate = File(destDir, originalName)
+        if (!candidate.exists()) return candidate
+        val dot = originalName.lastIndexOf('.')
+        val base = if (dot > 0) originalName.substring(0, dot) else originalName
+        val ext = if (dot > 0) originalName.substring(dot) else ""
+        var index = 1
+        while (candidate.exists()) {
+            candidate = File(destDir, "$base ($index)$ext")
+            index++
+        }
+        return candidate
+    }
+
+    private fun fileToMap(file: File): WritableMap {
+        val ext = if (file.isDirectory) "" else file.extension.lowercase(Locale.ROOT)
+        val category = when {
+            file.isDirectory -> "folder"
+            ext in VIDEO_EXTENSIONS -> "video"
+            ext in IMAGE_EXTENSIONS -> "image"
+            ext in AUDIO_EXTENSIONS -> "audio"
+            ext == "apk" -> "apk"
+            ext in ARCHIVE_EXTENSIONS -> "archive"
+            ext in DOCUMENT_EXTENSIONS -> "document"
+            else -> "other"
+        }
+        return Arguments.createMap().apply {
+            putString("name", file.name)
+            putString("path", file.absolutePath)
+            putBoolean("isDirectory", file.isDirectory)
+            putDouble("size", if (file.isDirectory) 0.0 else file.length().toDouble())
+            putDouble("lastModified", file.lastModified().toDouble())
+            putString("extension", ext)
+            putString("category", category)
+        }
+    }
+
+    override fun onHostResume() {}
+    override fun onHostPause() {}
+
+    override fun onHostDestroy() {
+        thumbnailMemoryCache.evictAll()
+        if (storageReceiverRegistered) {
+            try {
+                reactContext.unregisterReceiver(storageReceiver)
+            } catch (_: Exception) {
+            }
+            storageReceiverRegistered = false
+        }
+    }
+
+    companion object {
+        val VIDEO_EXTENSIONS = setOf(
+            "mp4", "mkv", "avi", "mpg", "mpeg", "mpe", "mpv", "m2v",
+            "mov", "wmv", "flv", "f4v", "webm", "m4v", "ts", "mts",
+            "m2ts", "vob", "3gp", "3g2", "ogv", "asf", "divx", "xvid",
+            "rm", "rmvb", "dat", "wtv"
+        )
+        val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif")
+        val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "aac", "ogg", "m4a", "wma", "opus")
+        val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z", "tar", "gz")
+        val DOCUMENT_EXTENSIONS = setOf("pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "json", "xml", "md")
+    }
+}
