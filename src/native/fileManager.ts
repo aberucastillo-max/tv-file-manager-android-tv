@@ -6,6 +6,7 @@ import type {
   StorageAccessInfo,
   StorageVolume,
   VideoItem,
+  VolumeAccessState,
   WifiServerInfo,
 } from '../types';
 
@@ -29,6 +30,12 @@ export const FileManagerAPI = {
 
   requestStoragePermission: (): Promise<boolean> =>
     NativeFM.requestStoragePermission(),
+
+  getVolumeAccessState: (path: string): Promise<VolumeAccessState> =>
+    NativeFM.getVolumeAccessState(path),
+
+  requestVolumeAccess: (path: string): Promise<boolean> =>
+    NativeFM.requestVolumeAccess(path),
 
   getStorageVolumes: (): Promise<StorageVolume[]> =>
     NativeFM.getStorageVolumes(),

@@ -22,6 +22,7 @@ import type {
   StorageAccessInfo,
   VideoItem,
   ViewMode,
+  VolumeAccessState,
 } from '../types';
 
 interface ExplorerScreenProps {
@@ -94,6 +95,37 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
   useEffect(() => {
     loadDirectory();
   }, [loadDirectory, hasPermission]);
+
+  // USB drive without full access: offer to grant it once in Android's picker
+  const [volAccess, setVolAccess] = useState<VolumeAccessState | null>(null);
+  const [volAccessTick, setVolAccessTick] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    FileManagerAPI.getVolumeAccessState(currentPath)
+      .then(st => !cancelled && setVolAccess(st))
+      .catch(() => !cancelled && setVolAccess(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [currentPath, volAccessTick, hasPermission]);
+
+  const needsDriveAccess =
+    !!volAccess && volAccess.isRemovable && !volAccess.fullAccess && !volAccess.granted;
+
+  const handleGrantDriveAccess = async () => {
+    try {
+      const ok = await FileManagerAPI.requestVolumeAccess(currentPath);
+      if (ok) {
+        setStatusMessage('Acceso al disco concedido. Ahora se muestran todos los archivos.');
+        setVolAccessTick(n => n + 1);
+        loadDirectory();
+      } else {
+        setStatusMessage('No se concedió el acceso. Elige el disco y pulsa "Permitir".');
+      }
+    } catch (e: any) {
+      setStatusMessage(`No se pudo pedir acceso: ${e?.message || 'error'}`);
+    }
+  };
 
   const sortedItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -276,7 +308,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
         style={[styles.gridCard, {width: cardWidth}]}
         focusedStyle={styles.cardFocused}>
         <MediaThumbnail
-          filePath={item.path}
+          filePath={item.uri || item.path}
           category={item.category}
           width={thumbWidth}
           height={thumbHeight}
@@ -309,7 +341,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
         style={styles.listRow}
         focusedStyle={styles.cardFocused}>
         <MediaThumbnail
-          filePath={item.path}
+          filePath={item.uri || item.path}
           category={item.category}
           width={64}
           height={42}
@@ -435,7 +467,27 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
         )}
       </View>
 
-      {!hasPermission && (
+      {needsDriveAccess && volAccess?.pickerAvailable && (
+        <View style={styles.permInlineCard}>
+          <View style={{flex: 1, flexShrink: 1}}>
+            <Text style={styles.permInlineTitle}>
+              Android oculta parte del contenido de este disco USB
+            </Text>
+            <Text style={styles.permInlineSub}>
+              Pulsa "Dar acceso a este disco", elige el disco en la ventana de Android y pulsa
+              "Permitir" (o "Usar esta carpeta"). Solo se hace una vez.
+            </Text>
+          </View>
+          <TVFocusable
+            hasTVPreferredFocus
+            onPress={handleGrantDriveAccess}
+            style={styles.playFolderBtn}>
+            <Text style={styles.playFolderText}>🔓 Dar acceso a este disco</Text>
+          </TVFocusable>
+        </View>
+      )}
+
+      {!hasPermission && !(needsDriveAccess && volAccess?.pickerAvailable) && !volAccess?.granted && (
         <View style={styles.permInlineCard}>
           <View style={{flex: 1, flexShrink: 1}}>
             <Text style={styles.permInlineTitle}>
@@ -483,7 +535,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
         ) : sortedItems.length === 0 ? (
           <View style={styles.center}>
             <Text style={styles.emptyText}>
-              {!hasPermission
+              {!hasPermission && !volAccess?.granted
                 ? 'Android bloqueó el listado de archivos en esta carpeta.'
                 : 'Esta carpeta no contiene archivos.'}
             </Text>

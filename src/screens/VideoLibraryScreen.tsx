@@ -287,7 +287,7 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
                 }
                 style={[styles.videoCard, {width: cardWidth}]}>
                 <MediaThumbnail
-                  filePath={item.path}
+                  filePath={item.uri || item.path}
                   category="video"
                   width={thumbWidth}
                   height={thumbHeight}

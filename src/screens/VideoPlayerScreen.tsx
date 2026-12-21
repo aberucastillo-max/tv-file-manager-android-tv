@@ -254,7 +254,7 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
       <View style={minimized ? styles.miniVideoBox : styles.fullVideoBox}>
         <Video
           ref={videoRef}
-          source={{uri: `file://${currentVideo.path}`}}
+          source={{uri: currentVideo.uri || `file://${currentVideo.path}`}}
           style={styles.video}
           viewType={ViewType.TEXTURE}
           controls={false}
@@ -340,7 +340,7 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
               <View style={{flexDirection: 'row', gap: 10, marginTop: 10, justifyContent: 'center'}}>
                 <TVFocusable
                   onPress={() =>
-                    FileManagerAPI.openWithExternalPlayer(currentVideo.path).catch(
+                    FileManagerAPI.openWithExternalPlayer(currentVideo.uri || currentVideo.path).catch(
                       () => {},
                     )
                   }
@@ -519,7 +519,7 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
                       }}
                       style={[styles.drawerItem, active && styles.drawerItemActive]}>
                       <MediaThumbnail
-                        filePath={item.path}
+                        filePath={item.uri || item.path}
                         category="video"
                         width={72}
                         height={44}

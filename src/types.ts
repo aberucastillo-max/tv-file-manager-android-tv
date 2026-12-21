@@ -27,6 +27,16 @@ export interface FileItem {
   lastModified: number;
   extension: string;
   category: FileCategory;
+  /** content:// address when the file was listed through a drive access grant */
+  uri?: string;
+}
+
+export interface VolumeAccessState {
+  fullAccess: boolean;
+  granted: boolean;
+  isRemovable: boolean;
+  pickerAvailable: boolean;
+  volumePath: string;
 }
 
 export interface VideoItem extends FileItem {

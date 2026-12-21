@@ -80,7 +80,7 @@ export const CategoryScreen: React.FC<CategoryScreenProps> = ({
       style={styles.row}
       focusedStyle={styles.rowFocused}>
       <MediaThumbnail
-        filePath={item.path}
+        filePath={item.uri || item.path}
         category={showThumbs ? 'image' : item.category}
         width={72}
         height={46}
