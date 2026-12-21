@@ -97,12 +97,15 @@ function TVFileManagerMain() {
 
   const refreshVolumes = useCallback(async (notifyNewUsb = false, checkFirstPerm = false) => {
     try {
-      const granted = await FileManagerAPI.hasStoragePermission();
+      // Both calls in parallel: the disk list no longer waits for the permission check
+      const [granted, vols] = await Promise.all([
+        FileManagerAPI.hasStoragePermission(),
+        FileManagerAPI.getStorageVolumes(),
+      ]);
       setHasPermission(granted);
       if (checkFirstPerm && !granted) {
         setShowPermModal(true);
       }
-      const vols = await FileManagerAPI.getStorageVolumes();
       setVolumes(vols);
 
       const currentUsbIds = new Set(
@@ -136,8 +139,15 @@ function TVFileManagerMain() {
       }
     });
 
+    // Refresh right away, then once more in case the drive was still mounting
+    // (USB_DEVICE_ATTACHED arrives before the volume is mounted).
+    let storageTimer: ReturnType<typeof setTimeout> | null = null;
     const storageSub = FileManagerAPI.onStorageChanged(() => {
-      setTimeout(() => refreshVolumes(true, false), 1200);
+      refreshVolumes(true, false);
+      if (storageTimer) {
+        clearTimeout(storageTimer);
+      }
+      storageTimer = setTimeout(() => refreshVolumes(true, false), 2500);
     });
 
     const wifiSub = WifiTransferAPI.onFileReceived(file => {
@@ -147,6 +157,9 @@ function TVFileManagerMain() {
     return () => {
       appStateSub.remove();
       storageSub.remove();
+      if (storageTimer) {
+        clearTimeout(storageTimer);
+      }
       wifiSub.remove();
     };
   }, [refreshVolumes]);

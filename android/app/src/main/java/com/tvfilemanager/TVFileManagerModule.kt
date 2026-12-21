@@ -16,6 +16,9 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.Settings
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Base64
 import android.util.LruCache
 import androidx.core.app.ActivityCompat
@@ -31,6 +34,11 @@ import java.util.zip.ZipInputStream
 class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext), LifecycleEventListener {
 
+    // Separate pools so a long disk scan (videos/APKs) never blocks opening a folder
+    // or reading the disk info. Before, everything shared 2 threads and the Explorer
+    // had to wait until the Video Library / APK scan of a whole USB drive finished.
+    private val listExecutor = Executors.newFixedThreadPool(2)
+    private val scanExecutor = Executors.newSingleThreadExecutor()
     private val ioExecutor = Executors.newFixedThreadPool(2)
     // Single background thread for thumbnails so budget TV CPUs never lag D-Pad navigation
     private val thumbExecutor = Executors.newSingleThreadExecutor()
@@ -221,7 +229,7 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun getStorageVolumes(promise: Promise) {
-        ioExecutor.execute {
+        listExecutor.execute {
             try {
                 val result = Arguments.createArray()
                 val seenPaths = HashSet<String>()
@@ -250,15 +258,16 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
                 }
 
                 // Fallback scan for Android TV USB mounts under /storage and /mnt/media_rw
-                val mountParents = listOf(File("/storage"), File("/mnt/media_rw"), File("/mnt/usb_storage"))
+                // (/mnt/media_rw is root-only, so it is not probed.)
+                val mountParents = listOf(File("/storage"), File("/mnt/usb_storage"))
                 for (parent in mountParents) {
-                    if (!parent.exists() || !parent.isDirectory) continue
                     val children = parent.listFiles() ?: continue
                     for (child in children) {
-                        if (!child.isDirectory || !child.canRead()) continue
                         val name = child.name
                         if (name == "emulated" || name == "self" || name == "enc_emulated") continue
                         val path = child.absolutePath
+                        if (path in seenPaths) continue
+                        if (!child.isDirectory || !child.canRead()) continue
                         if (seenPaths.add(path)) {
                             result.pushMap(buildVolumeMap(path, "Disco USB ($name)", true, false))
                         }
@@ -308,29 +317,34 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun listDirectory(dirPath: String, showHidden: Boolean, promise: Promise) {
-        ioExecutor.execute {
+        listExecutor.execute {
             try {
                 val dir = File(dirPath)
-                if (!dir.exists() || !dir.isDirectory) {
-                    promise.reject("NOT_FOUND", "La carpeta no existe: $dirPath")
-                    return@execute
-                }
-                // Try listFiles() first; fallback to dir.list() if FUSE restricts stat on some entries
-                val rawFiles: List<File>? = dir.listFiles()?.toList()
-                    ?: dir.list()?.map { name -> File(dir, name) }
-
-                if (rawFiles == null) {
-                    promise.reject(
-                        "PERMISSION_DENIED",
-                        "Sin permiso para leer '$dirPath'. Activa 'Acceso a todos los archivos'."
-                    )
+                // dir.list() only reads names (one readdir). Metadata is then read with a
+                // single stat() per entry instead of 4-5 separate java.io.File calls,
+                // which is what made big folders slow on FUSE storage (Android 11+).
+                val names: Array<String>? = dir.list()
+                if (names == null) {
+                    val st = statOrNull(dir)
+                    when {
+                        st == null -> promise.reject("NOT_FOUND", "La carpeta no existe: $dirPath")
+                        !OsConstants.S_ISDIR(st.mode) -> promise.reject("NOT_FOUND", "No es una carpeta: $dirPath")
+                        isRestrictedAppDataPath(dirPath) -> promise.reject(
+                            "ANDROID_DATA_RESTRICTED",
+                            "Android ${Build.VERSION.RELEASE} bloquea Android/data y Android/obb para todas las apps de archivos."
+                        )
+                        else -> promise.reject(
+                            "PERMISSION_DENIED",
+                            "Sin permiso para leer '$dirPath'. Activa 'Acceso a todos los archivos'."
+                        )
+                    }
                     return@execute
                 }
 
                 val arr = Arguments.createArray()
-                for (f in rawFiles) {
-                    if (!showHidden && (f.isHidden || f.name.startsWith("."))) continue
-                    arr.pushMap(fileToMap(f))
+                for (name in names) {
+                    if (!showHidden && name.startsWith(".")) continue
+                    arr.pushMap(fileToMap(File(dir, name)))
                 }
                 promise.resolve(arr)
             } catch (e: Exception) {
@@ -339,24 +353,31 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    private fun isRestrictedAppDataPath(path: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val p = path.trimEnd('/')
+        return p.endsWith("/Android/data") || p.endsWith("/Android/obb") ||
+            p.contains("/Android/data/") || p.contains("/Android/obb/")
+    }
+
     @ReactMethod
     fun scanVideosInPath(rootPath: String, includeHidden: Boolean, promise: Promise) {
-        ioExecutor.execute {
+        scanExecutor.execute {
             try {
                 val root = File(rootPath)
                 if (!root.exists()) {
                     promise.resolve(Arguments.createArray())
                     return@execute
                 }
-                val videos = ArrayList<File>()
+                val videos = ArrayList<FoundFile>()
                 collectMatchingFiles(root, VIDEO_EXTENSIONS, videos, maxDepth = 10, includeHidden = includeHidden)
-                videos.sortWith(compareBy({ it.parentFile?.absolutePath?.lowercase(Locale.ROOT) ?: "" }, { it.name.lowercase(Locale.ROOT) }))
+                videos.sortWith(compareBy({ it.file.parent?.lowercase(Locale.ROOT) ?: "" }, { it.file.name.lowercase(Locale.ROOT) }))
 
                 val arr = Arguments.createArray()
                 for (v in videos) {
-                    val map = fileToMap(v)
-                    map.putString("folderName", v.parentFile?.name ?: "")
-                    map.putString("folderPath", v.parentFile?.absolutePath ?: "")
+                    val map = buildFileMap(v.file, false, v.size, v.lastModified)
+                    map.putString("folderName", v.file.parentFile?.name ?: "")
+                    map.putString("folderPath", v.file.parent ?: "")
                     arr.pushMap(map)
                 }
                 promise.resolve(arr)
@@ -368,21 +389,22 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun scanApksInPath(rootPath: String, promise: Promise) {
-        ioExecutor.execute {
+        scanExecutor.execute {
             try {
                 val root = File(rootPath)
                 if (!root.exists()) {
                     promise.resolve(Arguments.createArray())
                     return@execute
                 }
-                val apks = ArrayList<File>()
-                collectMatchingFiles(root, setOf("apk"), apks, maxDepth = 6, includeHidden = true)
-                apks.sortByDescending { it.lastModified() }
+                val found = ArrayList<FoundFile>()
+                collectMatchingFiles(root, setOf("apk"), found, maxDepth = 6, includeHidden = true)
+                found.sortByDescending { it.lastModified }
 
                 val pm = reactContext.packageManager
                 val arr = Arguments.createArray()
-                for (apk in apks) {
-                    val map = fileToMap(apk)
+                for (entry in found) {
+                    val apk = entry.file
+                    val map = buildFileMap(apk, false, entry.size, entry.lastModified)
                     try {
                         @Suppress("DEPRECATION")
                         val info = pm.getPackageArchiveInfo(apk.absolutePath, 0)
@@ -401,31 +423,63 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    private class FoundFile(val file: File, val size: Long, val lastModified: Long)
+
+    /**
+     * Walks [dir] looking for files whose extension is in [extensions].
+     * Uses one stat() per entry at most, and none at all for entries whose name
+     * clearly marks them as an ordinary file (subtitles, images, music, ...),
+     * which avoids thousands of slow FUSE round-trips on large USB drives.
+     */
     private fun collectMatchingFiles(
         dir: File,
         extensions: Set<String>,
-        out: MutableList<File>,
+        out: MutableList<FoundFile>,
         maxDepth: Int,
         depth: Int = 0,
         includeHidden: Boolean = true
     ) {
-        if (depth > maxDepth || !dir.canRead()) return
-        val name = dir.name
-        if (depth > 0 && ((!includeHidden && name.startsWith(".")) || (name == "Android" && depth == 1))) {
-            return
-        }
-        val children = dir.listFiles() ?: return
-        for (child in children) {
-            if (!includeHidden && child.name.startsWith(".")) continue
-            if (child.isDirectory) {
+        if (depth > maxDepth) return
+        val names = dir.list() ?: return
+        for (name in names) {
+            if (!includeHidden && name.startsWith(".")) continue
+            // Android/data & Android/obb of the internal storage are unreadable on 11+ anyway
+            if (depth == 0 && name == "Android" && dir.absolutePath.startsWith("/storage/emulated")) continue
+            val ext = extensionOf(name)
+            if (ext.isNotEmpty() && ext !in extensions && ext in KNOWN_FILE_EXTENSIONS) continue
+
+            val child = File(dir, name)
+            val st = statOrNull(child) ?: continue
+            if (OsConstants.S_ISDIR(st.mode)) {
                 collectMatchingFiles(child, extensions, out, maxDepth, depth + 1, includeHidden)
-            } else {
-                val ext = child.extension.lowercase(Locale.ROOT)
-                if (ext in extensions) {
-                    out.add(child)
-                }
+            } else if (ext in extensions) {
+                out.add(FoundFile(child, st.size, st.mtimeMs))
             }
         }
+    }
+
+    private class LiteStat(val mode: Int, val size: Long, val mtimeMs: Long)
+
+    /** One syscall for type + size + date (follows symlinks; falls back to lstat for broken links). */
+    private fun statOrNull(file: File): LiteStat? {
+        return try {
+            val st = Os.stat(file.path)
+            LiteStat(st.st_mode, st.st_size, st.st_mtime * 1000L)
+        } catch (_: ErrnoException) {
+            try {
+                val st = Os.lstat(file.path)
+                LiteStat(st.st_mode, st.st_size, st.st_mtime * 1000L)
+            } catch (_: ErrnoException) {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extensionOf(name: String): String {
+        val dot = name.lastIndexOf('.')
+        return if (dot > 0 && dot < name.length - 1) name.substring(dot + 1).lowercase(Locale.ROOT) else ""
     }
 
     /**
@@ -798,9 +852,20 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
     }
 
     private fun fileToMap(file: File): WritableMap {
-        val ext = if (file.isDirectory) "" else file.extension.lowercase(Locale.ROOT)
+        val st = statOrNull(file)
+        if (st == null) {
+            // Entry visible in the listing but not stat-able (rare FUSE restriction): still show it
+            return buildFileMap(file, file.isDirectory, file.length(), file.lastModified())
+        }
+        val isDir = OsConstants.S_ISDIR(st.mode)
+        return buildFileMap(file, isDir, if (isDir) 0L else st.size, st.mtimeMs)
+    }
+
+    private fun buildFileMap(file: File, isDir: Boolean, size: Long, lastModified: Long): WritableMap {
+        val name = file.name
+        val ext = if (isDir) "" else extensionOf(name)
         val category = when {
-            file.isDirectory -> "folder"
+            isDir -> "folder"
             ext in VIDEO_EXTENSIONS -> "video"
             ext in IMAGE_EXTENSIONS -> "image"
             ext in AUDIO_EXTENSIONS -> "audio"
@@ -810,11 +875,11 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
             else -> "other"
         }
         return Arguments.createMap().apply {
-            putString("name", file.name)
+            putString("name", name)
             putString("path", file.absolutePath)
-            putBoolean("isDirectory", file.isDirectory)
-            putDouble("size", if (file.isDirectory) 0.0 else file.length().toDouble())
-            putDouble("lastModified", file.lastModified().toDouble())
+            putBoolean("isDirectory", isDir)
+            putDouble("size", if (isDir) 0.0 else size.toDouble())
+            putDouble("lastModified", lastModified.toDouble())
             putString("extension", ext)
             putString("category", category)
         }
@@ -845,5 +910,12 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
         val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "aac", "ogg", "m4a", "wma", "opus")
         val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z", "tar", "gz")
         val DOCUMENT_EXTENSIONS = setOf("pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "json", "xml", "md")
+
+        // Names ending in these are treated as plain files during scans (no stat needed).
+        val KNOWN_FILE_EXTENSIONS: Set<String> = IMAGE_EXTENSIONS + AUDIO_EXTENSIONS +
+            ARCHIVE_EXTENSIONS + DOCUMENT_EXTENSIONS + VIDEO_EXTENSIONS + setOf(
+                "apk", "srt", "sub", "ass", "ssa", "idx", "vtt", "nfo", "jpg", "log",
+                "db", "ini", "dll", "exe", "bin", "iso", "img", "html", "htm", "csv", "lrc", "cue", "m3u"
+            )
     }
 }

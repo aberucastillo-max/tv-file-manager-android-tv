@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -57,16 +57,27 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [listWidth, setListWidth] = useState<number>(680);
 
+  // Ignores late answers from a folder the user already left (fast D-Pad navigation)
+  const loadSeqRef = useRef(0);
   const loadDirectory = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const list = await FileManagerAPI.listDirectory(currentPath, showHidden);
+      if (seq !== loadSeqRef.current) {
+        return;
+      }
       setItems(list);
     } catch (e: any) {
+      if (seq !== loadSeqRef.current) {
+        return;
+      }
       setStatusMessage(`No se pudo leer la carpeta: ${e?.message || 'Falta permiso'}`);
       setItems([]);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [currentPath, showHidden]);
 

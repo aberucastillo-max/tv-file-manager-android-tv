@@ -22,9 +22,8 @@ export const ApkManagerScreen: React.FC<ApkManagerScreenProps> = ({volumes}) => 
       const collected: ApkItem[] = [];
 
       for (const vol of volumes) {
-        const roots = vol.isPrimary
-          ? [`${vol.path}/Download`, vol.path]
-          : [vol.path];
+        // The volume root already includes Download/ — scanning it twice doubled the time
+        const roots = [vol.path];
         for (const root of roots) {
           try {
             const found = await FileManagerAPI.scanApksInPath(root);
