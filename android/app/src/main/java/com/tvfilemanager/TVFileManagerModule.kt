@@ -134,6 +134,47 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
         promise.resolve(hasAllFiles)
     }
 
+    /**
+     * Exactly which kind of storage access Android gave the app, so the UI can explain
+     * why a folder looks empty. On Android 11+ without "All files access" (or legacy
+     * mode), Android shows folders but hides every non-media file inside them, and
+     * hidden folders (.name) look completely empty.
+     */
+    @ReactMethod
+    fun getStorageAccessInfo(promise: Promise) {
+        try {
+            val sdk = Build.VERSION.SDK_INT
+            val allFiles = sdk >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+            val readGranted = ContextCompat.checkSelfPermission(
+                reactContext, Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            val legacy = if (sdk >= Build.VERSION_CODES.Q) {
+                try { Environment.isExternalStorageLegacy() } catch (_: Exception) { false }
+            } else true
+            val pm = reactContext.packageManager
+            val screenAvailable = sdk >= Build.VERSION_CODES.R && (
+                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+                    .setData(Uri.parse("package:${reactContext.packageName}"))
+                    .resolveActivity(pm) != null ||
+                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).resolveActivity(pm) != null
+                )
+            // Legacy mode + read permission also bypasses the Android 11+ filtering
+            val fullAccess = allFiles || (legacy && readGranted)
+            promise.resolve(Arguments.createMap().apply {
+                putInt("sdkInt", sdk)
+                putString("androidVersion", Build.VERSION.RELEASE ?: "")
+                putString("packageName", reactContext.packageName)
+                putBoolean("allFilesAccess", allFiles)
+                putBoolean("readGranted", readGranted)
+                putBoolean("legacyMode", legacy)
+                putBoolean("allFilesScreenAvailable", screenAvailable)
+                putBoolean("fullAccess", fullAccess)
+            })
+        } catch (e: Exception) {
+            promise.reject("ACCESS_INFO_ERROR", e.message, e)
+        }
+    }
+
     @ReactMethod
     fun requestRuntimeMediaPermissions(promise: Promise) {
         try {
@@ -383,6 +424,46 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
                 promise.resolve(arr)
             } catch (e: Exception) {
                 promise.reject("SCAN_VIDEO_ERROR", e.message, e)
+            }
+        }
+    }
+
+    /** Finds every image / audio / document / archive file of a volume (Categories panel). */
+    @ReactMethod
+    fun scanCategoryInPath(rootPath: String, category: String, includeHidden: Boolean, promise: Promise) {
+        scanExecutor.execute {
+            try {
+                val extensions = when (category) {
+                    "image" -> IMAGE_EXTENSIONS
+                    "audio" -> AUDIO_EXTENSIONS
+                    "document" -> DOCUMENT_EXTENSIONS
+                    "archive" -> ARCHIVE_EXTENSIONS
+                    "video" -> VIDEO_EXTENSIONS
+                    "apk" -> setOf("apk")
+                    else -> {
+                        promise.reject("BAD_CATEGORY", "Categoría desconocida: $category")
+                        return@execute
+                    }
+                }
+                val root = File(rootPath)
+                if (!root.exists()) {
+                    promise.resolve(Arguments.createArray())
+                    return@execute
+                }
+                val found = ArrayList<FoundFile>()
+                collectMatchingFiles(root, extensions, found, maxDepth = 10, includeHidden = includeHidden)
+                found.sortByDescending { it.lastModified }
+
+                val arr = Arguments.createArray()
+                for (f in found.take(MAX_CATEGORY_RESULTS)) {
+                    val map = buildFileMap(f.file, false, f.size, f.lastModified)
+                    map.putString("folderName", f.file.parentFile?.name ?: "")
+                    map.putString("folderPath", f.file.parent ?: "")
+                    arr.pushMap(map)
+                }
+                promise.resolve(arr)
+            } catch (e: Exception) {
+                promise.reject("SCAN_CATEGORY_ERROR", e.message, e)
             }
         }
     }
@@ -910,6 +991,8 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
         val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "aac", "ogg", "m4a", "wma", "opus")
         val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z", "tar", "gz")
         val DOCUMENT_EXTENSIONS = setOf("pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "json", "xml", "md")
+
+        const val MAX_CATEGORY_RESULTS = 3000
 
         // Names ending in these are treated as plain files during scans (no stat needed).
         val KNOWN_FILE_EXTENSIONS: Set<String> = IMAGE_EXTENSIONS + AUDIO_EXTENSIONS +

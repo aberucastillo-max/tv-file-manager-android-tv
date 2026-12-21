@@ -48,7 +48,10 @@ export type NavSection =
   | 'videos'
   | 'wifi'
   | 'apks'
-  | 'favorites';
+  | 'favorites'
+  | 'category';
+
+export type BrowseCategory = 'image' | 'audio' | 'document' | 'archive';
 
 export interface ClipboardState {
   mode: 'copy' | 'move';
@@ -75,4 +78,15 @@ export interface PlayerSession {
   currentIndex: number;
   sourceLabel: string;
   isEntireDiskMode: boolean;
+}
+
+export interface StorageAccessInfo {
+  sdkInt: number;
+  androidVersion: string;
+  packageName: string;
+  allFilesAccess: boolean;
+  readGranted: boolean;
+  legacyMode: boolean;
+  allFilesScreenAvailable: boolean;
+  fullAccess: boolean;
 }

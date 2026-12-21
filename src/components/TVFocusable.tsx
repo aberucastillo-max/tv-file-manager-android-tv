@@ -54,8 +54,11 @@ export const TVFocusable: React.FC<TVFocusableProps> = ({
 
 const styles = StyleSheet.create({
   defaultFocused: {
-    borderColor: theme.accent,
+    borderColor: theme.focusRing,
     borderWidth: 2,
+    transform: [{scale: 1.04}],
+    zIndex: 2,
+    elevation: 6,
   },
   disabled: {
     opacity: 0.45,

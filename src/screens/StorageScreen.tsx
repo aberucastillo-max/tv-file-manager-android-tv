@@ -3,7 +3,7 @@ import {ScrollView, StyleSheet, Text, View} from 'react-native';
 import {TVFocusable} from '../components/TVFocusable';
 import {formatBytes} from '../native/fileManager';
 import {theme} from '../theme';
-import type {StorageVolume} from '../types';
+import type {BrowseCategory, StorageVolume} from '../types';
 
 interface StorageScreenProps {
   volumes: StorageVolume[];
@@ -14,7 +14,22 @@ interface StorageScreenProps {
   onPlayEntireDisk: (volume: StorageVolume) => void;
   onOpenVideoLibrary: (volume?: StorageVolume) => void;
   favorites: Array<{label: string; path: string}>;
+  onOpenCategory: (category: 'video' | 'apk' | BrowseCategory) => void;
 }
+
+const CATEGORY_TILES: Array<{
+  id: 'video' | 'apk' | BrowseCategory;
+  icon: string;
+  label: string;
+  color: string;
+}> = [
+  {id: 'video', icon: '🎬', label: 'Videos', color: '#EF4444'},
+  {id: 'image', icon: '🖼️', label: 'Imágenes', color: '#22C55E'},
+  {id: 'audio', icon: '🎵', label: 'Música', color: '#A855F7'},
+  {id: 'apk', icon: '🤖', label: 'APKs', color: '#7CB342'},
+  {id: 'document', icon: '📄', label: 'Documentos', color: '#3B82F6'},
+  {id: 'archive', icon: '🗜️', label: 'Comprimidos', color: '#F97316'},
+];
 
 export const StorageScreen: React.FC<StorageScreenProps> = ({
   volumes,
@@ -25,6 +40,7 @@ export const StorageScreen: React.FC<StorageScreenProps> = ({
   onPlayEntireDisk,
   onOpenVideoLibrary,
   favorites,
+  onOpenCategory,
 }) => {
   const usbDrives = volumes.filter(v => v.isRemovable);
   const internalDrives = volumes.filter(v => !v.isRemovable);
@@ -68,6 +84,25 @@ export const StorageScreen: React.FC<StorageScreenProps> = ({
           </TVFocusable>
         </View>
       )}
+
+      {/* Categories: every file of one type across all drives */}
+      <Text style={styles.sectionTitle}>CATEGORÍAS</Text>
+      <View style={styles.categoryRow}>
+        {CATEGORY_TILES.map(cat => (
+          <TVFocusable
+            key={cat.id}
+            onPress={() => onOpenCategory(cat.id)}
+            style={styles.categoryTile}
+            focusedStyle={styles.categoryTileFocused}>
+            <View style={[styles.categoryIconBox, {backgroundColor: cat.color}]}>
+              <Text style={styles.categoryIcon}>{cat.icon}</Text>
+            </View>
+            <Text style={styles.categoryLabel} numberOfLines={1}>
+              {cat.label}
+            </Text>
+          </TVFocusable>
+        ))}
+      </View>
 
       {/* USB / External Drives Section */}
       <Text style={styles.sectionTitle}>
@@ -157,7 +192,8 @@ export const StorageScreen: React.FC<StorageScreenProps> = ({
             <TVFocusable
               key={vol.id}
               onPress={() => onOpenPath(vol.path, vol.label)}
-              style={styles.internalCard}>
+              style={styles.internalCard}
+              focusedStyle={styles.categoryTileFocused}>
               <View style={styles.driveTop}>
                 <View style={[styles.driveIconBox, {backgroundColor: theme.blueSoft}]}>
                   <Text style={styles.driveIcon}>📺</Text>
@@ -196,7 +232,8 @@ export const StorageScreen: React.FC<StorageScreenProps> = ({
           <TVFocusable
             key={sc.path}
             onPress={() => onOpenPath(sc.path, sc.label)}
-            style={styles.shortcutCard}>
+            style={styles.shortcutCard}
+            focusedStyle={styles.categoryTileFocused}>
             <Text style={styles.shortcutIcon}>{sc.icon}</Text>
             <Text style={styles.shortcutLabel} numberOfLines={1}>
               {sc.label}
@@ -252,6 +289,42 @@ const styles = StyleSheet.create({
     color: theme.textSecondary,
     fontSize: 13,
     marginTop: 4,
+  },
+  categoryRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+    marginBottom: 8,
+  },
+  categoryTile: {
+    width: 118,
+    alignItems: 'center',
+    backgroundColor: theme.surface,
+    borderWidth: 2,
+    borderColor: theme.border,
+    borderRadius: theme.radiusMd,
+    paddingVertical: 14,
+    paddingHorizontal: 8,
+  },
+  categoryTileFocused: {
+    backgroundColor: theme.focusBg,
+    borderColor: theme.focusRing,
+  },
+  categoryIconBox: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  categoryIcon: {
+    fontSize: 22,
+  },
+  categoryLabel: {
+    color: theme.text,
+    fontSize: 13,
+    fontWeight: '700',
   },
   refreshBtn: {
     backgroundColor: theme.surface,

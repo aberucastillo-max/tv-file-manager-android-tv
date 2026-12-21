@@ -3,6 +3,7 @@ import type {
   ApkItem,
   FileItem,
   ReceivedFile,
+  StorageAccessInfo,
   StorageVolume,
   VideoItem,
   WifiServerInfo,
@@ -16,6 +17,9 @@ const wifiEmitter = NativeWifi ? new NativeEventEmitter(NativeWifi) : null;
 export const FileManagerAPI = {
   hasStoragePermission: (): Promise<boolean> =>
     NativeFM.hasStoragePermission(),
+
+  getStorageAccessInfo: (): Promise<StorageAccessInfo> =>
+    NativeFM.getStorageAccessInfo(),
 
   requestRuntimeMediaPermissions: (): Promise<boolean> =>
     NativeFM.requestRuntimeMediaPermissions(),
@@ -36,6 +40,13 @@ export const FileManagerAPI = {
     rootPath: string,
     includeHidden = true,
   ): Promise<VideoItem[]> => NativeFM.scanVideosInPath(rootPath, includeHidden),
+
+  scanCategoryInPath: (
+    rootPath: string,
+    category: 'image' | 'audio' | 'document' | 'archive',
+    includeHidden = true,
+  ): Promise<VideoItem[]> =>
+    NativeFM.scanCategoryInPath(rootPath, category, includeHidden),
 
   scanApksInPath: (rootPath: string): Promise<ApkItem[]> =>
     NativeFM.scanApksInPath(rootPath),

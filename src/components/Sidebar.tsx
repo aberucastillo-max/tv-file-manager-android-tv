@@ -45,7 +45,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {NAV_ITEMS.map((item, idx) => {
           const isActive =
             activeSection === item.id ||
-            (activeSection === 'explorer' && item.id === 'storage');
+            ((activeSection === 'explorer' || activeSection === 'category') &&
+              item.id === 'storage');
           return (
             <TVFocusable
               key={item.id}
@@ -148,8 +149,8 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255, 168, 0, 0.35)',
   },
   navItemFocused: {
-    backgroundColor: theme.surfaceHover,
-    borderColor: theme.accent,
+    backgroundColor: theme.focusBg,
+    borderColor: theme.focusRing,
   },
   navInner: {
     flexDirection: 'row',

@@ -10,15 +10,24 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import {AccessDiagnostics, AdbGrantHint} from '../components/AdbGrantHint';
 import {MediaThumbnail} from '../components/MediaThumbnail';
 import {TVFocusable} from '../components/TVFocusable';
 import {FileManagerAPI, formatBytes, formatDate} from '../native/fileManager';
 import {theme} from '../theme';
-import type {ClipboardState, FileItem, SortKey, VideoItem, ViewMode} from '../types';
+import type {
+  ClipboardState,
+  FileItem,
+  SortKey,
+  StorageAccessInfo,
+  VideoItem,
+  ViewMode,
+} from '../types';
 
 interface ExplorerScreenProps {
   currentPath: string;
   hasPermission: boolean;
+  accessInfo: StorageAccessInfo | null;
   onRequestPermission: () => void;
   onOpenAppSettings: () => void;
   onNavigate: (path: string) => void;
@@ -33,6 +42,7 @@ interface ExplorerScreenProps {
 export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
   currentPath,
   hasPermission,
+  accessInfo,
   onRequestPermission,
   onOpenAppSettings,
   onNavigate,
@@ -263,7 +273,8 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
       <TVFocusable
         onPress={() => handleOpenItem(item)}
         onLongPress={() => setContextItem(item)}
-        style={[styles.gridCard, {width: cardWidth}]}>
+        style={[styles.gridCard, {width: cardWidth}]}
+        focusedStyle={styles.cardFocused}>
         <MediaThumbnail
           filePath={item.path}
           category={item.category}
@@ -295,7 +306,8 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
       <TVFocusable
         onPress={() => handleOpenItem(item)}
         onLongPress={() => setContextItem(item)}
-        style={styles.listRow}>
+        style={styles.listRow}
+        focusedStyle={styles.cardFocused}>
         <MediaThumbnail
           filePath={item.path}
           category={item.category}
@@ -475,6 +487,10 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
                 ? 'Android bloqueó el listado de archivos en esta carpeta.'
                 : 'Esta carpeta no contiene archivos.'}
             </Text>
+            {accessInfo && <AccessDiagnostics info={accessInfo} />}
+            {accessInfo && !accessInfo.fullAccess && !accessInfo.allFilesScreenAvailable && (
+              <AdbGrantHint info={accessInfo} />
+            )}
             {!hasPermission && (
               <View style={{flexDirection: 'row', gap: 10, marginTop: 8}}>
                 <TVFocusable
@@ -835,6 +851,10 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingBottom: 36,
+  },
+  cardFocused: {
+    backgroundColor: theme.focusBg,
+    borderColor: theme.focusRing,
   },
   gridCard: {
     backgroundColor: theme.surface,

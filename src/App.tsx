@@ -10,9 +10,11 @@ import {
   View,
 } from 'react-native';
 import {Sidebar} from './components/Sidebar';
+import {AdbGrantHint} from './components/AdbGrantHint';
 import {TVFocusable} from './components/TVFocusable';
 import {FileManagerAPI, WifiTransferAPI} from './native/fileManager';
 import {ApkManagerScreen} from './screens/ApkManagerScreen';
+import {CategoryScreen} from './screens/CategoryScreen';
 import {ExplorerScreen} from './screens/ExplorerScreen';
 import {FavoritesScreen} from './screens/FavoritesScreen';
 import {StorageScreen} from './screens/StorageScreen';
@@ -21,10 +23,12 @@ import {VideoPlayerScreen} from './screens/VideoPlayerScreen';
 import {WifiReceiveScreen} from './screens/WifiReceiveScreen';
 import {theme} from './theme';
 import type {
+  BrowseCategory,
   ClipboardState,
   NavSection,
   PlayerSession,
   ReceivedFile,
+  StorageAccessInfo,
   StorageVolume,
   VideoItem,
   WifiServerInfo,
@@ -72,8 +76,10 @@ class AppErrorBoundary extends React.Component<
 
 function TVFileManagerMain() {
   const [section, setSection] = useState<NavSection>('storage');
+  const [browseCategory, setBrowseCategory] = useState<BrowseCategory>('image');
   const [volumes, setVolumes] = useState<StorageVolume[]>([]);
   const [hasPermission, setHasPermission] = useState(true);
+  const [accessInfo, setAccessInfo] = useState<StorageAccessInfo | null>(null);
   const [showPermModal, setShowPermModal] = useState(false);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
 
@@ -98,10 +104,12 @@ function TVFileManagerMain() {
   const refreshVolumes = useCallback(async (notifyNewUsb = false, checkFirstPerm = false) => {
     try {
       // Both calls in parallel: the disk list no longer waits for the permission check
-      const [granted, vols] = await Promise.all([
-        FileManagerAPI.hasStoragePermission(),
+      const [info, vols] = await Promise.all([
+        FileManagerAPI.getStorageAccessInfo(),
         FileManagerAPI.getStorageVolumes(),
       ]);
+      const granted = info.fullAccess;
+      setAccessInfo(info);
       setHasPermission(granted);
       if (checkFirstPerm && !granted) {
         setShowPermModal(true);
@@ -308,6 +316,25 @@ function TVFileManagerMain() {
                 setSection('videos');
               }}
               favorites={favorites}
+              onOpenCategory={cat => {
+                if (cat === 'video') {
+                  setVideoLibVolumeId(null);
+                  setSection('videos');
+                } else if (cat === 'apk') {
+                  setSection('apks');
+                } else {
+                  setBrowseCategory(cat);
+                  setSection('category');
+                }
+              }}
+            />
+          )}
+
+          {section === 'category' && (
+            <CategoryScreen
+              category={browseCategory}
+              volumes={volumes}
+              onOpenFolder={path => openPathInExplorer(path)}
             />
           )}
 
@@ -315,6 +342,7 @@ function TVFileManagerMain() {
             <ExplorerScreen
               currentPath={currentPath}
               hasPermission={hasPermission}
+              accessInfo={accessInfo}
               onRequestPermission={async () => {
                 await FileManagerAPI.requestStoragePermission();
               }}
@@ -399,6 +427,9 @@ function TVFileManagerMain() {
             <Text style={styles.usbModalDesc}>
               Para que Android TV muestre el contenido de las carpetas, discos USB y carpetas ocultas (.carpetas), habilita "Permitir acceso a todos los archivos".
             </Text>
+            {accessInfo && !accessInfo.allFilesScreenAvailable && (
+              <AdbGrantHint info={accessInfo} />
+            )}
 
             <View style={styles.usbModalActions}>
               <TVFocusable

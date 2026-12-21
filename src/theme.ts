@@ -8,6 +8,9 @@ export const theme = {
   accent: '#FFA800',
   accentSoft: 'rgba(255, 168, 0, 0.16)',
   accentText: '#11161F',
+  // Selection (D-Pad focus): white ring + blue fill, so yellow icons stay visible
+  focusRing: '#FFFFFF',
+  focusBg: '#1D4ED8',
   blue: '#3B82F6',
   blueSoft: 'rgba(59, 130, 246, 0.16)',
   green: '#7CB342',
