@@ -28,7 +28,47 @@ import type {
   WifiServerInfo,
 } from './types';
 
-export default function App() {
+class AppErrorBoundary extends React.Component<
+  {children: React.ReactNode},
+  {error: Error | null}
+> {
+  constructor(props: {children: React.ReactNode}) {
+    super(props);
+    this.state = {error: null};
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return {error};
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <SafeAreaView style={styles.root}>
+          <View style={{flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32}}>
+            <Text style={{color: theme.accent, fontSize: 22, fontWeight: '800', marginBottom: 12}}>
+              Error en TV File Manager
+            </Text>
+            <Text style={{color: theme.text, fontSize: 14, textAlign: 'center', marginBottom: 20}}>
+              {this.state.error.message}
+            </Text>
+            <TVFocusable
+              hasTVPreferredFocus
+              onPress={() => this.setState({error: null})}
+              style={styles.usbPrimaryBtn}>
+              <Text style={[styles.usbPrimaryText, {paddingHorizontal: 24}]}>
+                Reintentar
+              </Text>
+            </TVFocusable>
+          </View>
+        </SafeAreaView>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function TVFileManagerMain() {
   const [section, setSection] = useState<NavSection>('storage');
   const [volumes, setVolumes] = useState<StorageVolume[]>([]);
   const [hasPermission, setHasPermission] = useState(true);
@@ -267,7 +307,7 @@ export default function App() {
       <Modal
         visible={!!newlyConnectedUsb}
         transparent
-        animationType="fade"
+        animationType="none"
         onRequestClose={() => setNewlyConnectedUsb(null)}>
         {newlyConnectedUsb && (
           <View style={styles.usbModalBackdrop}>
@@ -328,6 +368,14 @@ export default function App() {
         )}
       </Modal>
     </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <TVFileManagerMain />
+    </AppErrorBoundary>
   );
 }
 

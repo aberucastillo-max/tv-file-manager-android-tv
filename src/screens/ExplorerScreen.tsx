@@ -417,6 +417,10 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
           numColumns={viewMode === 'grid' ? 4 : 1}
           columnWrapperStyle={viewMode === 'grid' ? styles.gridRow : undefined}
           contentContainerStyle={styles.listContent}
+          initialNumToRender={8}
+          maxToRenderPerBatch={6}
+          windowSize={3}
+          removeClippedSubviews
           renderItem={viewMode === 'grid' ? renderGridItem : renderListItem}
         />
       )}
@@ -425,7 +429,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
       <Modal
         visible={!!contextItem && !promptMode}
         transparent
-        animationType="fade"
+        animationType="none"
         onRequestClose={() => setContextItem(null)}>
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
@@ -521,7 +525,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
       <Modal
         visible={!!promptMode}
         transparent
-        animationType="fade"
+        animationType="none"
         onRequestClose={() => setPromptMode(null)}>
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
@@ -556,7 +560,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
       <Modal
         visible={previewImageIndex !== null}
         transparent={false}
-        animationType="fade"
+        animationType="none"
         onRequestClose={() => setPreviewImageIndex(null)}>
         {previewImageIndex !== null && imageItems[previewImageIndex] && (
           <View style={styles.imageViewer}>

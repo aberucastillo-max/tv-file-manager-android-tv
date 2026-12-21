@@ -56,7 +56,6 @@ const styles = StyleSheet.create({
   defaultFocused: {
     borderColor: theme.accent,
     borderWidth: 2,
-    transform: [{scale: 1.02}],
   },
   disabled: {
     opacity: 0.45,

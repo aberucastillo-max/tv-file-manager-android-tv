@@ -18,6 +18,7 @@ import android.os.storage.StorageManager
 import android.provider.Settings
 import android.util.Base64
 import android.util.LruCache
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.*
@@ -30,12 +31,13 @@ import java.util.zip.ZipInputStream
 class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext), LifecycleEventListener {
 
-    private val ioExecutor = Executors.newFixedThreadPool(4)
-    private val thumbExecutor = Executors.newFixedThreadPool(3)
+    private val ioExecutor = Executors.newFixedThreadPool(2)
+    // Single background thread for thumbnails so budget TV CPUs never lag D-Pad navigation
+    private val thumbExecutor = Executors.newSingleThreadExecutor()
 
-    // Strictly in-memory LRU cache (16 MB max) for thumbnails.
-    // Never persisted to disk — cleared on USB eject or app destroy.
-    private val thumbnailMemoryCache = object : LruCache<String, String>(16 * 1024 * 1024) {
+    // Lightweight 4 MB in-memory LRU cache for budget TVs (1-2 GB RAM).
+    // Never persisted to disk — cleared on USB eject, video playback, or app destroy.
+    private val thumbnailMemoryCache = object : LruCache<String, String>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: String): Int = value.length * 2
     }
 
@@ -139,6 +141,17 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
                 reactContext.startActivity(intent)
                 promise.resolve(false)
             } else {
+                val activity = currentActivity
+                if (activity != null) {
+                    ActivityCompat.requestPermissions(
+                        activity,
+                        arrayOf(
+                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE
+                        ),
+                        1001
+                    )
+                }
                 promise.resolve(true)
             }
         } catch (e: Exception) {
@@ -379,10 +392,13 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
                     return@execute
                 }
 
+                val targetW = maxWidth.coerceIn(96, 200)
+                val targetH = maxHeight.coerceIn(64, 120)
+
                 bitmap = if (isVideo) {
-                    extractVideoFrameInMemory(filePath, maxWidth, maxHeight)
+                    extractVideoFrameInMemory(filePath, targetW, targetH)
                 } else {
-                    decodeSampledImageInMemory(filePath, maxWidth, maxHeight)
+                    decodeSampledImageInMemory(filePath, targetW, targetH)
                 }
 
                 if (bitmap == null) {
@@ -391,7 +407,7 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
                 }
 
                 val baos = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 55, baos)
                 val base64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                 val dataUri = "data:image/jpeg;base64,$base64"
                 thumbnailMemoryCache.put(cacheKey, dataUri)

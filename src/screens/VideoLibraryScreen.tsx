@@ -248,6 +248,10 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
           numColumns={4}
           columnWrapperStyle={styles.gridRow}
           contentContainerStyle={styles.gridContent}
+          initialNumToRender={8}
+          maxToRenderPerBatch={6}
+          windowSize={3}
+          removeClippedSubviews
           renderItem={({item, index}) => (
             <TVFocusable
               onPress={() =>

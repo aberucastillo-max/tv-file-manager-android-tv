@@ -33,21 +33,25 @@ export const MediaThumbnail: React.FC<MediaThumbnailProps> = ({
       return;
     }
     let cancelled = false;
-    FileManagerAPI.getMediaThumbnail(
-      filePath,
-      category === 'video',
-      Math.min(width * 2, 360),
-      Math.min(height * 2, 220),
-    )
-      .then(uri => {
-        if (!cancelled && uri) {
-          setDataUri(uri);
-        }
-      })
-      .catch(() => {});
+    // Debounce 120ms so fast D-Pad scrolling on budget TVs skips off-screen decoding
+    const timer = setTimeout(() => {
+      FileManagerAPI.getMediaThumbnail(
+        filePath,
+        category === 'video',
+        Math.min(width, 180),
+        Math.min(height, 110),
+      )
+        .then(uri => {
+          if (!cancelled && uri) {
+            setDataUri(uri);
+          }
+        })
+        .catch(() => {});
+    }, 120);
 
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [filePath, category, isMedia, width, height]);
 

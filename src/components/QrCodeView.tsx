@@ -1,6 +1,6 @@
 import React, {useMemo} from 'react';
 import {StyleSheet, View} from 'react-native';
-import qrcode from 'qrcode-generator';
+import * as qrcodeModule from 'qrcode-generator';
 
 interface QrCodeViewProps {
   value: string;
@@ -19,23 +19,29 @@ export const QrCodeView: React.FC<QrCodeViewProps> = ({
   color = '#11161F',
 }) => {
   const matrix = useMemo(() => {
-    const qr = qrcode(0, 'M');
-    qr.addData(value);
-    qr.make();
-    const count = qr.getModuleCount();
-    const rows: boolean[][] = [];
-    for (let r = 0; r < count; r++) {
-      const row: boolean[] = [];
-      for (let c = 0; c < count; c++) {
-        row.push(qr.isDark(r, c));
+    try {
+      const qrFactory: any =
+        (qrcodeModule as any).default ?? qrcodeModule;
+      const qr = qrFactory(0, 'M');
+      qr.addData(value);
+      qr.make();
+      const count = qr.getModuleCount();
+      const rows: boolean[][] = [];
+      for (let r = 0; r < count; r++) {
+        const row: boolean[] = [];
+        for (let c = 0; c < count; c++) {
+          row.push(qr.isDark(r, c));
+        }
+        rows.push(row);
       }
-      rows.push(row);
+      return rows;
+    } catch {
+      return [[true]];
     }
-    return rows;
   }, [value]);
 
   const count = matrix.length || 1;
-  const cellSize = Math.floor(size / count);
+  const cellSize = Math.max(1, Math.floor(size / count));
   const actualSize = cellSize * count;
 
   return (

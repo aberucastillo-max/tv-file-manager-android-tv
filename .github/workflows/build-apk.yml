@@ -46,21 +46,28 @@ jobs:
 
       - name: Build Standalone Release APK
         working-directory: android
-        run: gradle assembleRelease --no-daemon
+        run: |
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/TVFileManager-AndroidTV.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: TV-File-Manager-AndroidTV-APK
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: android/app/build/outputs/apk/release/TVFileManager-AndroidTV.apk
+
+      - name: Clean previous latest-apk release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release delete latest-apk --cleanup-tag --yes || true
 
       - name: Publish APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: TV File Manager (Android TV APK)
+          name: TV File Manager v1.1 (Android TV Standalone APK)
           body: |
-            APK standalone compilado automáticamente desde GitHub Actions para Android TV / Google TV (incluye el bundle JS y no requiere Metro).
-            Descarga `app-release.apk` e instálalo directamente en tu TV.
-          files: android/app/build/outputs/apk/release/app-release.apk
+            APK standalone compilado para Android TV / Google TV (con `OpenSourceMergedSoMapping` para React Native 0.76 y bundle JS integrado).
+            Descarga **`TVFileManager-AndroidTV.apk`** e instálalo directamente en tu TV.
+          files: android/app/build/outputs/apk/release/TVFileManager-AndroidTV.apk
           make_latest: true

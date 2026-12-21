@@ -56,6 +56,11 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
   }, [paused, showPlaylist]);
 
   useEffect(() => {
+    // Free thumbnail RAM before starting ExoPlayer on low-RAM TVs
+    FileManagerAPI.clearMemoryCache().catch(() => {});
+  }, []);
+
+  useEffect(() => {
     resetHideTimer();
     return () => {
       if (hideTimerRef.current) {
@@ -142,6 +147,12 @@ export const VideoPlayerScreen: React.FC<VideoPlayerScreenProps> = ({
         resizeMode="contain"
         paused={paused}
         repeat={repeatMode === 'one'}
+        bufferConfig={{
+          minBufferMs: 2500,
+          maxBufferMs: 10000,
+          bufferForPlaybackMs: 500,
+          bufferForPlaybackAfterRebufferMs: 1500,
+        }}
         onLoadStart={() => {
           setBuffering(true);
           setErrorMsg(null);
