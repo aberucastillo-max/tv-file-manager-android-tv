@@ -1,6 +1,6 @@
 import React, {useState} from 'react';
 import {FlatList, StyleSheet, Text, View} from 'react-native';
-import QRCode from 'react-native-qrcode-svg';
+import {QrCodeView} from '../components/QrCodeView';
 import {TVFocusable} from '../components/TVFocusable';
 import {FileManagerAPI, formatBytes} from '../native/fileManager';
 import {theme} from '../theme';
@@ -99,7 +99,7 @@ export const WifiReceiveScreen: React.FC<WifiReceiveScreenProps> = ({
           {serverInfo ? (
             <View style={styles.qrBox}>
               <View style={styles.qrWrap}>
-                <QRCode value={serverInfo.url} size={156} backgroundColor="#FFFFFF" color="#11161F" />
+                <QrCodeView value={serverInfo.url} size={156} backgroundColor="#FFFFFF" color="#11161F" />
               </View>
               <Text style={styles.qrHint}>
                 Escanea con tu teléfono o abre esta dirección:
