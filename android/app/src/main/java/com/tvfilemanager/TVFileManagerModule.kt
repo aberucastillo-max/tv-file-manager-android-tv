@@ -115,7 +115,7 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun hasStoragePermission(promise: Promise) {
-        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val hasAllFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else {
             ContextCompat.checkSelfPermission(
@@ -123,47 +123,99 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
                 Manifest.permission.READ_EXTERNAL_STORAGE
             ) == PackageManager.PERMISSION_GRANTED
         }
-        promise.resolve(granted)
+        promise.resolve(hasAllFiles)
+    }
+
+    @ReactMethod
+    fun requestRuntimeMediaPermissions(promise: Promise) {
+        try {
+            val activity = currentActivity
+            if (activity != null) {
+                val perms = mutableListOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+                    perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+                    perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+                }
+                val missing = perms.filter {
+                    ContextCompat.checkSelfPermission(reactContext, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (missing.isNotEmpty()) {
+                    ActivityCompat.requestPermissions(activity, missing.toTypedArray(), 1001)
+                }
+            }
+            promise.resolve(true)
+        } catch (_: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun openAppPermissionSettings(promise: Promise) {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${reactContext.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactContext.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("SETTINGS_ERROR", e.message, e)
+        }
     }
 
     @ReactMethod
     fun requestStoragePermission(promise: Promise) {
         try {
+            // Always request standard runtime read/write permissions first
+            val activity = currentActivity
+            if (activity != null) {
+                val perms = mutableListOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+                    perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+                    perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+                }
+                ActivityCompat.requestPermissions(activity, perms.toTypedArray(), 1001)
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 if (Environment.isExternalStorageManager()) {
                     promise.resolve(true)
                     return
                 }
-                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                    data = Uri.parse("package:${reactContext.packageName}")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                        data = Uri.parse("package:${reactContext.packageName}")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    reactContext.startActivity(intent)
+                } catch (_: Exception) {
+                    try {
+                        val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        reactContext.startActivity(fallback)
+                    } catch (_: Exception) {
+                        val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.parse("package:${reactContext.packageName}")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        reactContext.startActivity(appDetails)
+                    }
                 }
-                reactContext.startActivity(intent)
                 promise.resolve(false)
             } else {
-                val activity = currentActivity
-                if (activity != null) {
-                    ActivityCompat.requestPermissions(
-                        activity,
-                        arrayOf(
-                            Manifest.permission.READ_EXTERNAL_STORAGE,
-                            Manifest.permission.WRITE_EXTERNAL_STORAGE
-                        ),
-                        1001
-                    )
-                }
                 promise.resolve(true)
             }
         } catch (e: Exception) {
-            try {
-                val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                reactContext.startActivity(fallback)
-                promise.resolve(false)
-            } catch (ex: Exception) {
-                promise.reject("PERM_ERROR", ex.message, ex)
-            }
+            promise.reject("PERM_ERROR", e.message, e)
         }
     }
 
@@ -260,13 +312,24 @@ class TVFileManagerModule(private val reactContext: ReactApplicationContext) :
             try {
                 val dir = File(dirPath)
                 if (!dir.exists() || !dir.isDirectory) {
-                    promise.reject("NOT_FOUND", "Directory does not exist: $dirPath")
+                    promise.reject("NOT_FOUND", "La carpeta no existe: $dirPath")
                     return@execute
                 }
-                val files = dir.listFiles() ?: emptyArray()
+                // Try listFiles() first; fallback to dir.list() if FUSE restricts stat on some entries
+                val rawFiles: List<File>? = dir.listFiles()?.toList()
+                    ?: dir.list()?.map { name -> File(dir, name) }
+
+                if (rawFiles == null) {
+                    promise.reject(
+                        "PERMISSION_DENIED",
+                        "Sin permiso para leer '$dirPath'. Activa 'Acceso a todos los archivos'."
+                    )
+                    return@execute
+                }
+
                 val arr = Arguments.createArray()
-                for (f in files) {
-                    if (!showHidden && f.name.startsWith(".")) continue
+                for (f in rawFiles) {
+                    if (!showHidden && (f.isHidden || f.name.startsWith("."))) continue
                     arr.pushMap(fileToMap(f))
                 }
                 promise.resolve(arr)

@@ -92,55 +92,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
 const styles = StyleSheet.create({
   container: {
-    width: 248,
+    width: 196,
     backgroundColor: theme.sidebar,
     borderRightWidth: 1,
     borderRightColor: theme.border,
-    paddingVertical: 22,
-    paddingHorizontal: 14,
+    paddingVertical: 16,
+    paddingHorizontal: 10,
     justifyContent: 'space-between',
   },
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 8,
-    marginBottom: 26,
-    gap: 12,
+    paddingHorizontal: 6,
+    marginBottom: 18,
+    gap: 10,
   },
   brandIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 9,
   },
   brandTextWrap: {
     flex: 1,
+    minWidth: 0,
   },
   brandTitle: {
     color: theme.text,
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: '900',
-    letterSpacing: 0.6,
+    letterSpacing: 0.5,
   },
   brandAccent: {
     color: theme.accent,
   },
   brandSubtitle: {
     color: theme.textSecondary,
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '700',
-    letterSpacing: 2.2,
+    letterSpacing: 1.8,
   },
   navList: {
     flex: 1,
-    gap: 8,
+    gap: 6,
   },
   navItem: {
     borderRadius: theme.radiusMd,
     borderWidth: 2,
     borderColor: 'transparent',
     backgroundColor: 'transparent',
-    paddingVertical: 12,
-    paddingHorizontal: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
   },
   navItemActive: {
     backgroundColor: theme.accentSoft,
@@ -153,15 +154,16 @@ const styles = StyleSheet.create({
   navInner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
   },
   navIcon: {
-    fontSize: 18,
+    fontSize: 16,
   },
   navLabel: {
     flex: 1,
+    flexShrink: 1,
     color: theme.textSecondary,
-    fontSize: 15,
+    fontSize: 13,
     fontWeight: '600',
   },
   navLabelActive: {

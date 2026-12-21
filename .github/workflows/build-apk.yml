@@ -65,9 +65,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: TV File Manager v1.1 (Android TV Standalone APK)
+          name: TV File Manager v1.2 (Android TV Standalone APK)
           body: |
-            APK standalone compilado para Android TV / Google TV (con `OpenSourceMergedSoMapping` para React Native 0.76 y bundle JS integrado).
-            Descarga **`TVFileManager-AndroidTV.apk`** e instálalo directamente en tu TV.
+            **v1.2 — Android TV / Google TV (Optimizado para TVs económicas)**
+            - Controles de reproducción siempre visibles sobre `TextureView` y reactivables con cualquier botón del control remoto.
+            - **Mini-Reproductor flotante (PIP)**: minimiza el video mientras navegas buscando el siguiente.
+            - Botón **Atrás** navega carpetas hacia arriba, minimiza el video y **pregunta antes de salir** de la app.
+            - Permiso completo + `targetSdkVersion 29` para leer **carpetas ocultas** y contenido completo de USB/almacenamiento.
+            - Columnas adaptativas al ancho real de la TV para que ningún archivo o nombre se corte a la derecha.
           files: android/app/build/outputs/apk/release/TVFileManager-AndroidTV.apk
           make_latest: true

@@ -10,7 +10,6 @@ android/.gradle/
 android/app/build/
 android/build/
 android/local.properties
-android/app/debug.keystore
 *.apk
 *.aab
 *.ap_

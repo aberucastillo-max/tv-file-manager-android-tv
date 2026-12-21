@@ -1,4 +1,4 @@
-import {NativeEventEmitter, NativeModules} from 'react-native';
+import {DeviceEventEmitter, NativeEventEmitter, NativeModules} from 'react-native';
 import type {
   ApkItem,
   FileItem,
@@ -16,6 +16,12 @@ const wifiEmitter = NativeWifi ? new NativeEventEmitter(NativeWifi) : null;
 export const FileManagerAPI = {
   hasStoragePermission: (): Promise<boolean> =>
     NativeFM.hasStoragePermission(),
+
+  requestRuntimeMediaPermissions: (): Promise<boolean> =>
+    NativeFM.requestRuntimeMediaPermissions(),
+
+  openAppPermissionSettings: (): Promise<boolean> =>
+    NativeFM.openAppPermissionSettings(),
 
   requestStoragePermission: (): Promise<boolean> =>
     NativeFM.requestStoragePermission(),
@@ -75,6 +81,12 @@ export const FileManagerAPI = {
       return {remove: () => {}};
     }
     return fmEmitter.addListener('onStorageChanged', callback);
+  },
+
+  onTVKeyDown: (
+    callback: (event: {keyCode: number; repeatCount: number}) => void,
+  ) => {
+    return DeviceEventEmitter.addListener('onTVKeyDown', callback);
   },
 };
 

@@ -15,6 +15,8 @@ import type {StorageVolume, VideoItem} from '../types';
 
 interface VideoLibraryScreenProps {
   volumes: StorageVolume[];
+  hasPermission: boolean;
+  onRequestPermission: () => void;
   initialVolumeId?: string | null;
   onPlayVideos: (
     videos: VideoItem[],
@@ -24,13 +26,10 @@ interface VideoLibraryScreenProps {
   ) => void;
 }
 
-/**
- * Ephemeral Video Library:
- * Scans the selected USB drive or internal storage purely in RAM.
- * No video metadata, history, or thumbnails are ever written to disk.
- */
 export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
   volumes,
+  hasPermission,
+  onRequestPermission,
   initialVolumeId,
   onPlayVideos,
 }) => {
@@ -46,6 +45,7 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
   const [includeHidden, setIncludeHidden] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [listWidth, setListWidth] = useState<number>(680);
 
   useEffect(() => {
     if (initialVolumeId) {
@@ -82,7 +82,7 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
 
   useEffect(() => {
     scanVolume();
-  }, [scanVolume]);
+  }, [scanVolume, hasPermission]);
 
   const folders = useMemo(() => {
     const map = new Map<string, number>();
@@ -115,19 +115,27 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
     );
   };
 
+  const numCols = listWidth >= 840 ? 4 : 3;
+  const gridGap = 10;
+  const cardWidth = Math.max(
+    160,
+    Math.floor((listWidth - gridGap * (numCols - 1) - 6) / numCols),
+  );
+  const thumbWidth = cardWidth - 16;
+  const thumbHeight = Math.round(thumbWidth * 0.56);
+
   return (
     <View style={styles.container}>
-      {/* Header */}
       <View style={styles.headerRow}>
-        <View style={{flex: 1}}>
+        <View style={{flex: 1, flexShrink: 1, minWidth: 0}}>
           <View style={styles.titleRow}>
             <Text style={styles.title}>Biblioteca de Videos</Text>
             <View style={styles.ramPill}>
-              <Text style={styles.ramPillText}>Sin guardar datos · Solo RAM</Text>
+              <Text style={styles.ramPillText}>Solo RAM</Text>
             </View>
           </View>
-          <Text style={styles.subtitle}>
-            Explora miniaturas en tiempo real y reproduce todo el disco USB de forma continua
+          <Text style={styles.subtitle} numberOfLines={1}>
+            Miniaturas en RAM · Reproduce todo el disco USB de corrido
           </Text>
         </View>
 
@@ -137,7 +145,7 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
             onPress={() => handlePlayEntireDisk(false)}
             style={styles.playAllBtn}>
             <Text style={styles.playAllText}>
-              ▶ Reproducir todo el disco ({videos.length})
+              ▶ Todo el disco ({videos.length})
             </Text>
           </TVFocusable>
           <TVFocusable
@@ -154,7 +162,7 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
             </Text>
           </TVFocusable>
           <TVFocusable onPress={scanVolume} style={styles.toolBtn}>
-            <Text style={styles.toolBtnText}>↻ Re-escanear</Text>
+            <Text style={styles.toolBtnText}>↻</Text>
           </TVFocusable>
         </View>
       </View>
@@ -224,64 +232,78 @@ export const VideoLibraryScreen: React.FC<VideoLibraryScreenProps> = ({
       )}
 
       {/* Video Grid */}
-      {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator size="large" color={theme.accent} />
-          <Text style={styles.emptyText}>
-            Escaneando videos en {activeVolume?.label}...
-          </Text>
-        </View>
-      ) : filteredVideos.length === 0 ? (
-        <View style={styles.center}>
-          <Text style={styles.emptyIcon}>🎬</Text>
-          <Text style={styles.emptyText}>
-            No se encontraron videos en {activeVolume?.label || 'este disco'}
-          </Text>
-          <Text style={styles.emptySub}>
-            Conecta un disco USB con archivos MP4, MKV, AVI, MOV o WEBM.
-          </Text>
-        </View>
-      ) : (
-        <FlatList
-          data={filteredVideos}
-          keyExtractor={item => item.path}
-          numColumns={4}
-          columnWrapperStyle={styles.gridRow}
-          contentContainerStyle={styles.gridContent}
-          initialNumToRender={8}
-          maxToRenderPerBatch={6}
-          windowSize={3}
-          removeClippedSubviews
-          renderItem={({item, index}) => (
-            <TVFocusable
-              onPress={() =>
-                onPlayVideos(
-                  filteredVideos,
-                  index,
-                  selectedFolder === 'ALL'
-                    ? activeVolume?.label || 'Biblioteca'
-                    : selectedFolder,
-                  selectedFolder === 'ALL',
-                )
-              }
-              style={styles.videoCard}>
-              <MediaThumbnail
-                filePath={item.path}
-                category="video"
-                width={186}
-                height={108}
-                borderRadius={8}
-              />
-              <Text style={styles.videoTitle} numberOfLines={2}>
-                {item.name}
-              </Text>
-              <Text style={styles.videoMeta} numberOfLines={1}>
-                📁 {item.folderName || 'Raíz'} · {formatBytes(item.size)}
-              </Text>
-            </TVFocusable>
-          )}
-        />
-      )}
+      <View
+        style={{flex: 1, width: '100%'}}
+        onLayout={e => {
+          const w = Math.floor(e.nativeEvent.layout.width);
+          if (w > 100 && Math.abs(w - listWidth) > 4) {
+            setListWidth(w);
+          }
+        }}>
+        {loading ? (
+          <View style={styles.center}>
+            <ActivityIndicator size="large" color={theme.accent} />
+            <Text style={styles.emptyText}>
+              Escaneando videos en {activeVolume?.label}...
+            </Text>
+          </View>
+        ) : filteredVideos.length === 0 ? (
+          <View style={styles.center}>
+            <Text style={styles.emptyIcon}>🎬</Text>
+            <Text style={styles.emptyText}>
+              No se encontraron videos en {activeVolume?.label || 'este disco'}
+            </Text>
+            {!hasPermission && (
+              <TVFocusable onPress={onRequestPermission} style={styles.playAllBtn}>
+                <Text style={styles.playAllText}>
+                  🔓 Conceder permiso de almacenamiento
+                </Text>
+              </TVFocusable>
+            )}
+          </View>
+        ) : (
+          <FlatList
+            key={`vgrid-${numCols}`}
+            data={filteredVideos}
+            keyExtractor={item => item.path}
+            numColumns={numCols}
+            columnWrapperStyle={{gap: gridGap, marginBottom: gridGap}}
+            contentContainerStyle={styles.gridContent}
+            initialNumToRender={8}
+            maxToRenderPerBatch={6}
+            windowSize={3}
+            removeClippedSubviews
+            renderItem={({item, index}) => (
+              <TVFocusable
+                onPress={() =>
+                  onPlayVideos(
+                    filteredVideos,
+                    index,
+                    selectedFolder === 'ALL'
+                      ? activeVolume?.label || 'Biblioteca'
+                      : selectedFolder,
+                    selectedFolder === 'ALL',
+                  )
+                }
+                style={[styles.videoCard, {width: cardWidth}]}>
+                <MediaThumbnail
+                  filePath={item.path}
+                  category="video"
+                  width={thumbWidth}
+                  height={thumbHeight}
+                  borderRadius={8}
+                />
+                <Text style={styles.videoTitle} numberOfLines={2}>
+                  {item.name}
+                </Text>
+                <Text style={styles.videoMeta} numberOfLines={1}>
+                  📁 {item.folderName || 'Raíz'} · {formatBytes(item.size)}
+                </Text>
+              </TVFocusable>
+            )}
+          />
+        )}
+      </View>
     </View>
   );
 };
@@ -290,23 +312,27 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: theme.bg,
-    padding: 24,
+    paddingTop: 18,
+    paddingBottom: 16,
+    paddingLeft: 16,
+    paddingRight: 28,
   },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 16,
-    marginBottom: 14,
+    gap: 10,
+    marginBottom: 12,
+    flexWrap: 'wrap',
   },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
   },
   title: {
     color: theme.text,
-    fontSize: 25,
+    fontSize: 21,
     fontWeight: '800',
   },
   ramPill: {
@@ -314,34 +340,35 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: theme.blue,
     borderRadius: 20,
-    paddingHorizontal: 10,
-    paddingVertical: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 2,
   },
   ramPillText: {
     color: '#93C5FD',
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '700',
   },
   subtitle: {
     color: theme.textSecondary,
-    fontSize: 13,
-    marginTop: 4,
+    fontSize: 12,
+    marginTop: 2,
   },
   headerActions: {
     flexDirection: 'row',
-    gap: 8,
+    flexWrap: 'wrap',
+    gap: 6,
   },
   playAllBtn: {
     backgroundColor: theme.accent,
     borderWidth: 2,
     borderColor: theme.accent,
     borderRadius: theme.radiusSm,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
   },
   playAllText: {
     color: theme.accentText,
-    fontSize: 14,
+    fontSize: 12,
     fontWeight: '800',
   },
   toolBtn: {
@@ -349,21 +376,21 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: theme.border,
     borderRadius: theme.radiusSm,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
   },
   toolBtnText: {
     color: theme.text,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
   },
   chipRowWrap: {
-    maxHeight: 48,
-    marginBottom: 10,
+    maxHeight: 42,
+    marginBottom: 8,
   },
   folderRowWrap: {
-    maxHeight: 40,
-    marginBottom: 12,
+    maxHeight: 36,
+    marginBottom: 10,
   },
   chipRow: {
     gap: 8,
@@ -374,8 +401,8 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: theme.border,
     borderRadius: theme.radiusMd,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
   },
   driveChipActive: {
     backgroundColor: theme.accentSoft,
@@ -383,7 +410,7 @@ const styles = StyleSheet.create({
   },
   driveChipText: {
     color: theme.textSecondary,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
   },
   driveChipTextActive: {
@@ -394,8 +421,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: theme.border,
     borderRadius: 20,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
   },
   folderChipActive: {
     backgroundColor: theme.surfaceElevated,
@@ -403,7 +430,7 @@ const styles = StyleSheet.create({
   },
   folderChipText: {
     color: theme.textSecondary,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
   },
   folderChipTextActive: {
@@ -411,14 +438,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   gridContent: {
-    paddingBottom: 32,
-  },
-  gridRow: {
-    gap: 12,
-    marginBottom: 12,
+    paddingBottom: 36,
   },
   videoCard: {
-    width: 204,
     backgroundColor: theme.surface,
     borderWidth: 2,
     borderColor: theme.border,
@@ -427,15 +449,15 @@ const styles = StyleSheet.create({
   },
   videoTitle: {
     color: theme.text,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
-    marginTop: 8,
-    minHeight: 34,
+    marginTop: 7,
+    minHeight: 32,
   },
   videoMeta: {
     color: theme.textMuted,
     fontSize: 11,
-    marginTop: 4,
+    marginTop: 3,
   },
   center: {
     flex: 1,
@@ -444,15 +466,12 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   emptyIcon: {
-    fontSize: 44,
+    fontSize: 40,
   },
   emptyText: {
     color: theme.textSecondary,
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '600',
-  },
-  emptySub: {
-    color: theme.textMuted,
-    fontSize: 13,
+    textAlign: 'center',
   },
 });

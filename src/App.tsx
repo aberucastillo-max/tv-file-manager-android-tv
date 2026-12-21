@@ -1,5 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
+  AppState,
+  BackHandler,
   Modal,
   SafeAreaView,
   StatusBar,
@@ -72,13 +74,18 @@ function TVFileManagerMain() {
   const [section, setSection] = useState<NavSection>('storage');
   const [volumes, setVolumes] = useState<StorageVolume[]>([]);
   const [hasPermission, setHasPermission] = useState(true);
+  const [showPermModal, setShowPermModal] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+
   const [currentPath, setCurrentPath] = useState<string>('/storage/emulated/0');
+  const [activeRootPath, setActiveRootPath] = useState<string>('/storage/emulated/0');
   const [clipboard, setClipboard] = useState<ClipboardState | null>(null);
   const [favorites, setFavorites] = useState<Array<{label: string; path: string}>>([]);
 
-  // Video Library & Built-in Player (strictly in-memory — no saved video data)
+  // Video Library & Built-in Player (with floating Mini-Player mode!)
   const [videoLibVolumeId, setVideoLibVolumeId] = useState<string | null>(null);
   const [playerSession, setPlayerSession] = useState<PlayerSession | null>(null);
+  const [isPlayerMinimized, setIsPlayerMinimized] = useState(false);
 
   // Auto-detected USB prompt when plugging a drive into the TV
   const [newlyConnectedUsb, setNewlyConnectedUsb] = useState<StorageVolume | null>(null);
@@ -88,10 +95,13 @@ function TVFileManagerMain() {
   const [wifiServer, setWifiServer] = useState<WifiServerInfo | null>(null);
   const [receivedFiles, setReceivedFiles] = useState<ReceivedFile[]>([]);
 
-  const refreshVolumes = useCallback(async (notifyNewUsb = false) => {
+  const refreshVolumes = useCallback(async (notifyNewUsb = false, checkFirstPerm = false) => {
     try {
       const granted = await FileManagerAPI.hasStoragePermission();
       setHasPermission(granted);
+      if (checkFirstPerm && !granted) {
+        setShowPermModal(true);
+      }
       const vols = await FileManagerAPI.getStorageVolumes();
       setVolumes(vols);
 
@@ -113,11 +123,21 @@ function TVFileManagerMain() {
   }, []);
 
   useEffect(() => {
-    refreshVolumes(false);
+    // Request standard runtime media permissions automatically on startup
+    FileManagerAPI.requestRuntimeMediaPermissions()
+      .catch(() => {})
+      .finally(() => {
+        refreshVolumes(false, true);
+      });
+
+    const appStateSub = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        refreshVolumes(false, false);
+      }
+    });
 
     const storageSub = FileManagerAPI.onStorageChanged(() => {
-      // Give Android TV 1.2s to finish mounting the USB partition
-      setTimeout(() => refreshVolumes(true), 1200);
+      setTimeout(() => refreshVolumes(true, false), 1200);
     });
 
     const wifiSub = WifiTransferAPI.onFileReceived(file => {
@@ -125,20 +145,70 @@ function TVFileManagerMain() {
     });
 
     return () => {
+      appStateSub.remove();
       storageSub.remove();
       wifiSub.remove();
     };
   }, [refreshVolumes]);
 
+  const handleExplorerGoUp = useCallback(() => {
+    const cleanCurrent = currentPath.replace(/\/+$/, '');
+    const cleanRoot = activeRootPath.replace(/\/+$/, '');
+    if (cleanCurrent === cleanRoot || cleanCurrent.split('/').length <= 2) {
+      setSection('storage');
+      return;
+    }
+    const parts = cleanCurrent.split('/');
+    parts.pop();
+    setCurrentPath(parts.join('/') || '/');
+  }, [currentPath, activeRootPath]);
+
+  // Global TV Remote Back button handler:
+  // 1) Full-screen video -> minimize to floating Mini-Player so you can browse next video!
+  // 2) Explorer subfolder -> go up one folder!
+  // 3) Secondary section -> return to Storage!
+  // 4) Storage -> ask confirmation before exiting app!
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (playerSession && !isPlayerMinimized) {
+        setIsPlayerMinimized(true);
+        return true;
+      }
+      if (section === 'explorer') {
+        handleExplorerGoUp();
+        return true;
+      }
+      if (section !== 'storage') {
+        setSection('storage');
+        return true;
+      }
+      setShowExitConfirm(true);
+      return true;
+    });
+    return () => sub.remove();
+  }, [playerSession, isPlayerMinimized, section, handleExplorerGoUp]);
+
+  const openPathInExplorer = useCallback(
+    (targetPath: string) => {
+      // Find matching volume root so Back button knows where volume root stops
+      const matchingVol = volumes.find(v => targetPath.startsWith(v.path));
+      setActiveRootPath(matchingVol ? matchingVol.path : targetPath);
+      setCurrentPath(targetPath);
+      setSection('explorer');
+    },
+    [volumes],
+  );
+
   const handlePlayEntireDisk = useCallback(async (volume: StorageVolume) => {
     setNewlyConnectedUsb(null);
     try {
-      const videos = await FileManagerAPI.scanVideosInPath(volume.path);
+      const videos = await FileManagerAPI.scanVideosInPath(volume.path, true);
       if (videos.length === 0) {
         setVideoLibVolumeId(volume.id);
         setSection('videos');
         return;
       }
+      setIsPlayerMinimized(false);
       setPlayerSession({
         playlist: videos,
         currentIndex: 0,
@@ -161,6 +231,7 @@ function TVFileManagerMain() {
       if (videos.length === 0) {
         return;
       }
+      setIsPlayerMinimized(false);
       setPlayerSession({
         playlist: videos,
         currentIndex: startIndex,
@@ -195,16 +266,6 @@ function TVFileManagerMain() {
     setWifiServer(null);
   };
 
-  // Full-screen Video Player takes over the TV display
-  if (playerSession) {
-    return (
-      <VideoPlayerScreen
-        session={playerSession}
-        onClose={() => setPlayerSession(null)}
-      />
-    );
-  }
-
   const usbCount = volumes.filter(v => v.isRemovable).length;
 
   return (
@@ -228,15 +289,9 @@ function TVFileManagerMain() {
             <StorageScreen
               volumes={volumes}
               hasPermission={hasPermission}
-              onRequestPermission={async () => {
-                await FileManagerAPI.requestStoragePermission();
-                setTimeout(() => refreshVolumes(false), 1500);
-              }}
-              onRefreshVolumes={() => refreshVolumes(false)}
-              onOpenPath={path => {
-                setCurrentPath(path);
-                setSection('explorer');
-              }}
+              onRequestPermission={() => setShowPermModal(true)}
+              onRefreshVolumes={() => refreshVolumes(false, false)}
+              onOpenPath={path => openPathInExplorer(path)}
               onPlayEntireDisk={handlePlayEntireDisk}
               onOpenVideoLibrary={vol => {
                 setVideoLibVolumeId(vol?.id || null);
@@ -249,8 +304,15 @@ function TVFileManagerMain() {
           {section === 'explorer' && (
             <ExplorerScreen
               currentPath={currentPath}
+              hasPermission={hasPermission}
+              onRequestPermission={async () => {
+                await FileManagerAPI.requestStoragePermission();
+              }}
+              onOpenAppSettings={async () => {
+                await FileManagerAPI.openAppPermissionSettings();
+              }}
               onNavigate={setCurrentPath}
-              onBackToStorage={() => setSection('storage')}
+              onGoUp={handleExplorerGoUp}
               clipboard={clipboard}
               onSetClipboard={setClipboard}
               onPlayVideos={(vids, idx, label) =>
@@ -264,6 +326,8 @@ function TVFileManagerMain() {
           {section === 'videos' && (
             <VideoLibraryScreen
               volumes={volumes}
+              hasPermission={hasPermission}
+              onRequestPermission={() => setShowPermModal(true)}
               initialVolumeId={videoLibVolumeId}
               onPlayVideos={handlePlayVideos}
             />
@@ -276,10 +340,7 @@ function TVFileManagerMain() {
               receivedFiles={receivedFiles}
               onStartServer={handleStartWifi}
               onStopServer={handleStopWifi}
-              onOpenFolder={path => {
-                setCurrentPath(path);
-                setSection('explorer');
-              }}
+              onOpenFolder={path => openPathInExplorer(path)}
               onPlayVideo={video =>
                 handlePlayVideos([video], 0, 'Recibido del teléfono', false)
               }
@@ -291,10 +352,7 @@ function TVFileManagerMain() {
           {section === 'favorites' && (
             <FavoritesScreen
               favorites={favorites}
-              onOpenPath={path => {
-                setCurrentPath(path);
-                setSection('explorer');
-              }}
+              onOpenPath={path => openPathInExplorer(path)}
               onRemoveFavorite={path =>
                 setFavorites(prev => prev.filter(f => f.path !== path))
               }
@@ -302,6 +360,103 @@ function TVFileManagerMain() {
           )}
         </View>
       </View>
+
+      {/* Persistent Video Player (Full-Screen OR Minimized Corner PIP while browsing!) */}
+      {playerSession && (
+        <VideoPlayerScreen
+          session={playerSession}
+          minimized={isPlayerMinimized}
+          onToggleMinimize={setIsPlayerMinimized}
+          onClose={() => {
+            setPlayerSession(null);
+            setIsPlayerMinimized(false);
+          }}
+        />
+      )}
+
+      {/* Storage Full-Access Setup Modal (fixes hidden folders & empty folder listing on Android 11+) */}
+      <Modal
+        visible={showPermModal && !hasPermission}
+        transparent
+        animationType="none"
+        onRequestClose={() => setShowPermModal(false)}>
+        <View style={styles.usbModalBackdrop}>
+          <View style={styles.usbModalCard}>
+            <Text style={styles.usbModalIcon}>🔓</Text>
+            <Text style={styles.usbModalTitle}>
+              Permiso para ver todos los archivos y ocultos
+            </Text>
+            <Text style={styles.usbModalDesc}>
+              Para que Android TV muestre el contenido de las carpetas, discos USB y carpetas ocultas (.carpetas), habilita "Permitir acceso a todos los archivos".
+            </Text>
+
+            <View style={styles.usbModalActions}>
+              <TVFocusable
+                hasTVPreferredFocus
+                onPress={async () => {
+                  setShowPermModal(false);
+                  await FileManagerAPI.requestStoragePermission();
+                }}
+                style={styles.usbPrimaryBtn}>
+                <Text style={styles.usbPrimaryText}>
+                  🔓 Activar "Acceso a todos los archivos"
+                </Text>
+              </TVFocusable>
+
+              <TVFocusable
+                onPress={async () => {
+                  setShowPermModal(false);
+                  await FileManagerAPI.openAppPermissionSettings();
+                }}
+                style={styles.usbSecondaryBtn}>
+                <Text style={styles.usbSecondaryText}>
+                  ⚙️ Abrir Permisos de la App (si tu TV no abre lo anterior)
+                </Text>
+              </TVFocusable>
+
+              <TVFocusable
+                onPress={() => setShowPermModal(false)}
+                style={styles.usbSecondaryBtn}>
+                <Text style={styles.usbSecondaryText}>Más tarde</Text>
+              </TVFocusable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Exit App Confirmation Modal when pressing Back on Home */}
+      <Modal
+        visible={showExitConfirm}
+        transparent
+        animationType="none"
+        onRequestClose={() => setShowExitConfirm(false)}>
+        <View style={styles.usbModalBackdrop}>
+          <View style={[styles.usbModalCard, {width: 400}]}>
+            <Text style={styles.usbModalTitle}>¿Salir de TV File Manager?</Text>
+            <Text style={styles.usbModalDesc}>
+              ¿Seguro que deseas cerrar la aplicación?
+            </Text>
+            <View style={styles.usbModalActions}>
+              <TVFocusable
+                hasTVPreferredFocus
+                onPress={() => setShowExitConfirm(false)}
+                style={styles.usbPrimaryBtn}>
+                <Text style={styles.usbPrimaryText}>Cancelar (Seguir aquí)</Text>
+              </TVFocusable>
+              <TVFocusable
+                onPress={() => {
+                  setShowExitConfirm(false);
+                  BackHandler.exitApp();
+                }}
+                style={styles.usbSecondaryBtn}>
+                <Text style={[styles.usbSecondaryText, {color: theme.red}]}>
+                  Salir de la aplicación
+                </Text>
+              </TVFocusable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Auto-detect USB Drive Modal when plugged into TV */}
       <Modal
@@ -348,8 +503,7 @@ function TVFileManagerMain() {
                   onPress={() => {
                     const vol = newlyConnectedUsb;
                     setNewlyConnectedUsb(null);
-                    setCurrentPath(vol.path);
-                    setSection('explorer');
+                    openPathInExplorer(vol.path);
                   }}
                   style={styles.usbSecondaryBtn}>
                   <Text style={styles.usbSecondaryText}>
@@ -390,6 +544,7 @@ const styles = StyleSheet.create({
   },
   main: {
     flex: 1,
+    minWidth: 0,
     backgroundColor: theme.bg,
   },
   usbModalBackdrop: {
@@ -399,26 +554,27 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   usbModalCard: {
-    width: 480,
+    width: 470,
     backgroundColor: theme.surface,
     borderWidth: 2,
     borderColor: theme.accent,
     borderRadius: theme.radiusLg,
-    padding: 26,
+    padding: 24,
     alignItems: 'center',
   },
   usbModalIcon: {
-    fontSize: 44,
-    marginBottom: 8,
+    fontSize: 40,
+    marginBottom: 6,
   },
   usbModalTitle: {
     color: theme.text,
-    fontSize: 22,
+    fontSize: 20,
     fontWeight: '900',
+    textAlign: 'center',
   },
   usbModalSub: {
     color: theme.accent,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
     marginTop: 4,
   },
@@ -427,36 +583,40 @@ const styles = StyleSheet.create({
     fontSize: 13,
     textAlign: 'center',
     marginTop: 8,
-    marginBottom: 20,
+    marginBottom: 18,
   },
   usbModalActions: {
     width: '100%',
-    gap: 10,
+    gap: 9,
   },
   usbPrimaryBtn: {
     backgroundColor: theme.accent,
     borderWidth: 2,
     borderColor: theme.accent,
     borderRadius: theme.radiusSm,
-    paddingVertical: 13,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
     alignItems: 'center',
   },
   usbPrimaryText: {
     color: theme.accentText,
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '900',
+    textAlign: 'center',
   },
   usbSecondaryBtn: {
     backgroundColor: theme.surfaceElevated,
     borderWidth: 2,
     borderColor: theme.border,
     borderRadius: theme.radiusSm,
-    paddingVertical: 11,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
     alignItems: 'center',
   },
   usbSecondaryText: {
     color: theme.text,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
+    textAlign: 'center',
   },
 });

@@ -18,8 +18,11 @@ import type {ClipboardState, FileItem, SortKey, VideoItem, ViewMode} from '../ty
 
 interface ExplorerScreenProps {
   currentPath: string;
+  hasPermission: boolean;
+  onRequestPermission: () => void;
+  onOpenAppSettings: () => void;
   onNavigate: (path: string) => void;
-  onBackToStorage: () => void;
+  onGoUp: () => void;
   clipboard: ClipboardState | null;
   onSetClipboard: (clip: ClipboardState | null) => void;
   onPlayVideos: (videos: VideoItem[], startIndex: number, label: string) => void;
@@ -29,8 +32,11 @@ interface ExplorerScreenProps {
 
 export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
   currentPath,
+  hasPermission,
+  onRequestPermission,
+  onOpenAppSettings,
   onNavigate,
-  onBackToStorage,
+  onGoUp,
   clipboard,
   onSetClipboard,
   onPlayVideos,
@@ -49,6 +55,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
   const [promptValue, setPromptValue] = useState('');
   const [previewImageIndex, setPreviewImageIndex] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [listWidth, setListWidth] = useState<number>(680);
 
   const loadDirectory = useCallback(async () => {
     setLoading(true);
@@ -56,7 +63,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
       const list = await FileManagerAPI.listDirectory(currentPath, showHidden);
       setItems(list);
     } catch (e: any) {
-      setStatusMessage(`No se pudo abrir la carpeta: ${e?.message || 'Error'}`);
+      setStatusMessage(`No se pudo leer la carpeta: ${e?.message || 'Falta permiso'}`);
       setItems([]);
     } finally {
       setLoading(false);
@@ -65,7 +72,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
 
   useEffect(() => {
     loadDirectory();
-  }, [loadDirectory]);
+  }, [loadDirectory, hasPermission]);
 
   const sortedItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -107,16 +114,6 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
         })),
     [sortedItems, currentPath],
   );
-
-  const handleGoUp = () => {
-    const parts = currentPath.replace(/\/+$/, '').split('/');
-    if (parts.length <= 2) {
-      onBackToStorage();
-      return;
-    }
-    parts.pop();
-    onNavigate(parts.join('/') || '/');
-  };
 
   const handleOpenItem = async (item: FileItem) => {
     if (item.isDirectory) {
@@ -239,69 +236,90 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
     setSortKey(order[nextIdx]);
   };
 
-  const renderGridItem = ({item}: {item: FileItem}) => (
-    <TVFocusable
-      onPress={() => handleOpenItem(item)}
-      onLongPress={() => setContextItem(item)}
-      style={styles.gridCard}>
-      <MediaThumbnail
-        filePath={item.path}
-        category={item.category}
-        width={176}
-        height={104}
-        borderRadius={8}
-      />
-      <Text style={styles.gridName} numberOfLines={2}>
-        {item.name}
-      </Text>
-      <View style={styles.gridMetaRow}>
-        <Text style={styles.gridMeta}>
-          {item.isDirectory ? 'Carpeta' : formatBytes(item.size)}
-        </Text>
-        <TVFocusable
-          onPress={() => setContextItem(item)}
-          style={styles.dotsBtn}>
-          <Text style={styles.dotsText}>⋮</Text>
-        </TVFocusable>
-      </View>
-    </TVFocusable>
+  // Dynamic responsive grid sizing so right-hand items NEVER get clipped on 960dp TVs
+  const numCols = listWidth >= 840 ? 4 : 3;
+  const gridGap = 10;
+  const cardWidth = Math.max(
+    160,
+    Math.floor((listWidth - gridGap * (numCols - 1) - 6) / numCols),
   );
+  const thumbWidth = cardWidth - 16;
+  const thumbHeight = Math.round(thumbWidth * 0.56);
 
-  const renderListItem = ({item}: {item: FileItem}) => (
-    <TVFocusable
-      onPress={() => handleOpenItem(item)}
-      onLongPress={() => setContextItem(item)}
-      style={styles.listRow}>
-      <MediaThumbnail
-        filePath={item.path}
-        category={item.category}
-        width={68}
-        height={44}
-        borderRadius={6}
-        showBadge={false}
-      />
-      <View style={styles.listInfo}>
-        <Text style={styles.listName} numberOfLines={1}>
+  const renderGridItem = ({item}: {item: FileItem}) => {
+    const isHiddenItem = item.name.startsWith('.');
+    return (
+      <TVFocusable
+        onPress={() => handleOpenItem(item)}
+        onLongPress={() => setContextItem(item)}
+        style={[styles.gridCard, {width: cardWidth}]}>
+        <MediaThumbnail
+          filePath={item.path}
+          category={item.category}
+          width={thumbWidth}
+          height={thumbHeight}
+          borderRadius={8}
+        />
+        <Text style={styles.gridName} numberOfLines={2}>
+          {isHiddenItem ? '👁 ' : ''}
           {item.name}
         </Text>
-        {viewMode === 'details' && (
-          <Text style={styles.listSub}>
-            {item.isDirectory ? 'Carpeta' : `${item.extension.toUpperCase() || 'ARCHIVO'} · ${formatBytes(item.size)}`} · {formatDate(item.lastModified)}
+        <View style={styles.gridMetaRow}>
+          <Text style={styles.gridMeta} numberOfLines={1}>
+            {item.isDirectory ? 'Carpeta' : formatBytes(item.size)}
+          </Text>
+          <TVFocusable
+            onPress={() => setContextItem(item)}
+            style={styles.dotsBtn}>
+            <Text style={styles.dotsText}>⋮</Text>
+          </TVFocusable>
+        </View>
+      </TVFocusable>
+    );
+  };
+
+  const renderListItem = ({item}: {item: FileItem}) => {
+    const isHiddenItem = item.name.startsWith('.');
+    return (
+      <TVFocusable
+        onPress={() => handleOpenItem(item)}
+        onLongPress={() => setContextItem(item)}
+        style={styles.listRow}>
+        <MediaThumbnail
+          filePath={item.path}
+          category={item.category}
+          width={64}
+          height={42}
+          borderRadius={6}
+          showBadge={false}
+        />
+        <View style={styles.listInfo}>
+          <Text style={styles.listName} numberOfLines={2}>
+            {isHiddenItem ? '👁 ' : ''}
+            {item.name}
+          </Text>
+          {viewMode === 'details' && (
+            <Text style={styles.listSub} numberOfLines={1}>
+              {item.isDirectory
+                ? 'Carpeta'
+                : `${item.extension.toUpperCase() || 'ARCHIVO'} · ${formatBytes(item.size)}`}{' '}
+              · {formatDate(item.lastModified)}
+            </Text>
+          )}
+        </View>
+        {viewMode === 'list' && (
+          <Text style={styles.listSize} numberOfLines={1}>
+            {item.isDirectory ? 'Carpeta' : formatBytes(item.size)}
           </Text>
         )}
-      </View>
-      {viewMode === 'list' && (
-        <Text style={styles.listSize}>
-          {item.isDirectory ? 'Carpeta' : formatBytes(item.size)}
-        </Text>
-      )}
-      <TVFocusable
-        onPress={() => setContextItem(item)}
-        style={styles.rowMenuBtn}>
-        <Text style={styles.rowMenuBtnText}>Opciones</Text>
+        <TVFocusable
+          onPress={() => setContextItem(item)}
+          style={styles.rowMenuBtn}>
+          <Text style={styles.rowMenuBtnText}>⋮ Opciones</Text>
+        </TVFocusable>
       </TVFocusable>
-    </TVFocusable>
-  );
+    );
+  };
 
   const currentFolderName = currentPath.split('/').pop() || currentPath;
 
@@ -309,7 +327,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
     <View style={styles.container}>
       {/* Top Path & Action Bar */}
       <View style={styles.topBar}>
-        <TVFocusable onPress={handleGoUp} style={styles.toolBtn}>
+        <TVFocusable onPress={onGoUp} style={styles.toolBtn}>
           <Text style={styles.toolBtnText}>← Subir</Text>
         </TVFocusable>
         <View style={styles.pathBox}>
@@ -323,7 +341,7 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
         <TextInput
           value={searchQuery}
           onChangeText={setSearchQuery}
-          placeholder="Buscar aquí..."
+          placeholder="Buscar..."
           placeholderTextColor={theme.textMuted}
           style={styles.searchInput}
         />
@@ -333,7 +351,12 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
       <View style={styles.toolbar}>
         <TVFocusable onPress={cycleViewMode} style={styles.toolBtn}>
           <Text style={styles.toolBtnText}>
-            Vista: {viewMode === 'grid' ? 'Cuadrícula' : viewMode === 'list' ? 'Lista' : 'Detalles'}
+            Vista:{' '}
+            {viewMode === 'grid'
+              ? 'Cuadrícula'
+              : viewMode === 'list'
+              ? 'Lista'
+              : 'Detalles'}
           </Text>
         </TVFocusable>
 
@@ -375,23 +398,44 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
             onPress={() => onPlayVideos(videoItems, 0, currentFolderName)}
             style={styles.playFolderBtn}>
             <Text style={styles.playFolderText}>
-              ▶ Reproducir {videoItems.length} video(s)
+              ▶ Reproducir ({videoItems.length})
             </Text>
           </TVFocusable>
         )}
 
         {clipboard && (
           <TVFocusable onPress={handlePaste} style={styles.pasteBtn}>
-            <Text style={styles.pasteBtnText}>
-              📋 Pegar ({clipboard.mode === 'copy' ? 'Copiar' : 'Mover'}: {clipboard.item.name})
+            <Text style={styles.pasteBtnText} numberOfLines={1}>
+              📋 Pegar ({clipboard.mode === 'copy' ? 'Copiar' : 'Mover'})
             </Text>
           </TVFocusable>
         )}
       </View>
 
+      {!hasPermission && (
+        <View style={styles.permInlineCard}>
+          <View style={{flex: 1, flexShrink: 1}}>
+            <Text style={styles.permInlineTitle}>
+              Falta permiso para ver archivos y carpetas ocultas
+            </Text>
+            <Text style={styles.permInlineSub}>
+              Sin "Acceso a todos los archivos", Android oculta carpetas con punto (.) y muestra carpetas vacías.
+            </Text>
+          </View>
+          <TVFocusable onPress={onRequestPermission} style={styles.playFolderBtn}>
+            <Text style={styles.playFolderText}>🔓 Activar acceso</Text>
+          </TVFocusable>
+          <TVFocusable onPress={onOpenAppSettings} style={styles.toolBtn}>
+            <Text style={styles.toolBtnText}>⚙️ Ajustes App</Text>
+          </TVFocusable>
+        </View>
+      )}
+
       {statusMessage && (
         <View style={styles.statusBanner}>
-          <Text style={styles.statusText}>{statusMessage}</Text>
+          <Text style={styles.statusText} numberOfLines={2}>
+            {statusMessage}
+          </Text>
           <TVFocusable
             onPress={() => setStatusMessage(null)}
             style={styles.statusClose}>
@@ -400,32 +444,61 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
         </View>
       )}
 
-      {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator size="large" color={theme.accent} />
-          <Text style={styles.emptyText}>Cargando archivos...</Text>
-        </View>
-      ) : sortedItems.length === 0 ? (
-        <View style={styles.center}>
-          <Text style={styles.emptyText}>Esta carpeta está vacía</Text>
-        </View>
-      ) : (
-        <FlatList
-          key={viewMode}
-          data={sortedItems}
-          keyExtractor={item => item.path}
-          numColumns={viewMode === 'grid' ? 4 : 1}
-          columnWrapperStyle={viewMode === 'grid' ? styles.gridRow : undefined}
-          contentContainerStyle={styles.listContent}
-          initialNumToRender={8}
-          maxToRenderPerBatch={6}
-          windowSize={3}
-          removeClippedSubviews
-          renderItem={viewMode === 'grid' ? renderGridItem : renderListItem}
-        />
-      )}
+      <View
+        style={{flex: 1, width: '100%'}}
+        onLayout={e => {
+          const w = Math.floor(e.nativeEvent.layout.width);
+          if (w > 100 && Math.abs(w - listWidth) > 4) {
+            setListWidth(w);
+          }
+        }}>
+        {loading ? (
+          <View style={styles.center}>
+            <ActivityIndicator size="large" color={theme.accent} />
+            <Text style={styles.emptyText}>Cargando archivos...</Text>
+          </View>
+        ) : sortedItems.length === 0 ? (
+          <View style={styles.center}>
+            <Text style={styles.emptyText}>
+              {!hasPermission
+                ? 'Android bloqueó el listado de archivos en esta carpeta.'
+                : 'Esta carpeta no contiene archivos.'}
+            </Text>
+            {!hasPermission && (
+              <View style={{flexDirection: 'row', gap: 10, marginTop: 8}}>
+                <TVFocusable
+                  onPress={onRequestPermission}
+                  style={styles.playFolderBtn}>
+                  <Text style={styles.playFolderText}>
+                    🔓 Conceder Acceso a todos los archivos
+                  </Text>
+                </TVFocusable>
+                <TVFocusable onPress={onOpenAppSettings} style={styles.toolBtn}>
+                  <Text style={styles.toolBtnText}>⚙️ Permisos en Ajustes</Text>
+                </TVFocusable>
+              </View>
+            )}
+          </View>
+        ) : (
+          <FlatList
+            key={viewMode === 'grid' ? `grid-${numCols}` : viewMode}
+            data={sortedItems}
+            keyExtractor={item => item.path}
+            numColumns={viewMode === 'grid' ? numCols : 1}
+            columnWrapperStyle={
+              viewMode === 'grid' ? {gap: gridGap, marginBottom: gridGap} : undefined
+            }
+            contentContainerStyle={styles.listContent}
+            initialNumToRender={8}
+            maxToRenderPerBatch={6}
+            windowSize={3}
+            removeClippedSubviews
+            renderItem={viewMode === 'grid' ? renderGridItem : renderListItem}
+          />
+        )}
+      </View>
 
-      {/* Context Menu Modal (Copy, Move, Rename, Delete, Extract ZIP, Install APK) */}
+      {/* Context Menu Modal */}
       <Modal
         visible={!!contextItem && !promptMode}
         transparent
@@ -466,7 +539,9 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
                 onPress={() => {
                   if (contextItem) {
                     onSetClipboard({mode: 'copy', item: contextItem});
-                    setStatusMessage(`Copiado al portapapeles: ${contextItem.name}. Ve a la carpeta destino y pulsa Pegar.`);
+                    setStatusMessage(
+                      `Copiado: ${contextItem.name}. Abre la carpeta destino y pulsa Pegar.`,
+                    );
                     setContextItem(null);
                   }
                 }}
@@ -478,7 +553,9 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
                 onPress={() => {
                   if (contextItem) {
                     onSetClipboard({mode: 'move', item: contextItem});
-                    setStatusMessage(`Listo para mover: ${contextItem.name}. Ve a la carpeta destino y pulsa Pegar.`);
+                    setStatusMessage(
+                      `Listo para mover: ${contextItem.name}. Abre la carpeta destino y pulsa Pegar.`,
+                    );
                     setContextItem(null);
                   }
                 }}
@@ -571,13 +648,16 @@ export const ExplorerScreen: React.FC<ExplorerScreenProps> = ({
             />
             <View style={styles.imageOverlayTop}>
               <Text style={styles.imageTitle} numberOfLines={1}>
-                {imageItems[previewImageIndex].name} ({previewImageIndex + 1}/{imageItems.length})
+                {imageItems[previewImageIndex].name} ({previewImageIndex + 1}/
+                {imageItems.length})
               </Text>
               <View style={styles.imageControls}>
                 <TVFocusable
                   onPress={() =>
                     setPreviewImageIndex(i =>
-                      i !== null ? (i - 1 + imageItems.length) % imageItems.length : 0,
+                      i !== null
+                        ? (i - 1 + imageItems.length) % imageItems.length
+                        : 0,
                     )
                   }
                   style={styles.toolBtn}>
@@ -611,54 +691,60 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: theme.bg,
-    padding: 22,
+    paddingTop: 16,
+    paddingBottom: 16,
+    paddingLeft: 16,
+    paddingRight: 28, // Extra right safe-margin for TV overscan
   },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    marginBottom: 12,
+    gap: 10,
+    marginBottom: 10,
   },
   pathBox: {
     flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
   },
   pathTitle: {
     color: theme.text,
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: '800',
   },
   pathFull: {
     color: theme.textMuted,
-    fontSize: 12,
+    fontSize: 11,
   },
   searchInput: {
-    width: 220,
+    width: 160,
+    flexShrink: 0,
     backgroundColor: theme.surface,
     borderWidth: 1,
     borderColor: theme.border,
     borderRadius: theme.radiusSm,
     color: theme.text,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 13,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 12,
   },
   toolbar: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 14,
+    gap: 6,
+    marginBottom: 10,
   },
   toolBtn: {
     backgroundColor: theme.surface,
     borderWidth: 2,
     borderColor: theme.border,
     borderRadius: theme.radiusSm,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
   },
   toolBtnText: {
     color: theme.text,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
   },
   playFolderBtn: {
@@ -666,12 +752,12 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: theme.accent,
     borderRadius: theme.radiusSm,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
   },
   playFolderText: {
     color: theme.accentText,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '800',
   },
   pasteBtn: {
@@ -679,13 +765,34 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: theme.green,
     borderRadius: theme.radiusSm,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    maxWidth: 210,
   },
   pasteBtnText: {
     color: '#0B0F17',
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '800',
+  },
+  permInlineCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: theme.accentSoft,
+    borderWidth: 1,
+    borderColor: theme.accent,
+    borderRadius: theme.radiusSm,
+    padding: 10,
+    marginBottom: 10,
+    gap: 8,
+  },
+  permInlineTitle: {
+    color: theme.accent,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  permInlineSub: {
+    color: theme.text,
+    fontSize: 11,
   },
   statusBanner: {
     flexDirection: 'row',
@@ -693,13 +800,16 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     backgroundColor: theme.surfaceElevated,
     borderRadius: theme.radiusSm,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginBottom: 8,
+    gap: 8,
   },
   statusText: {
+    flex: 1,
+    flexShrink: 1,
     color: theme.accent,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
   },
   statusClose: {
@@ -710,17 +820,12 @@ const styles = StyleSheet.create({
   },
   statusCloseText: {
     color: theme.textSecondary,
-    fontSize: 14,
+    fontSize: 13,
   },
   listContent: {
-    paddingBottom: 32,
-  },
-  gridRow: {
-    gap: 12,
-    marginBottom: 12,
+    paddingBottom: 36,
   },
   gridCard: {
-    width: 196,
     backgroundColor: theme.surface,
     borderWidth: 2,
     borderColor: theme.border,
@@ -729,120 +834,133 @@ const styles = StyleSheet.create({
   },
   gridName: {
     color: theme.text,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
-    marginTop: 8,
-    minHeight: 34,
+    marginTop: 7,
+    minHeight: 32,
   },
   gridMetaRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginTop: 4,
+    gap: 4,
   },
   gridMeta: {
+    flex: 1,
+    flexShrink: 1,
     color: theme.textMuted,
     fontSize: 11,
   },
   dotsBtn: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
     borderWidth: 1,
     borderColor: 'transparent',
+    flexShrink: 0,
   },
   dotsText: {
     color: theme.textSecondary,
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '800',
   },
   listRow: {
+    width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: theme.surface,
     borderWidth: 2,
     borderColor: theme.border,
     borderRadius: theme.radiusSm,
-    padding: 10,
-    marginBottom: 8,
-    gap: 14,
+    paddingVertical: 8,
+    paddingLeft: 8,
+    paddingRight: 12,
+    marginBottom: 7,
+    gap: 10,
   },
   listInfo: {
     flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
   },
   listName: {
     color: theme.text,
-    fontSize: 15,
+    fontSize: 13,
     fontWeight: '700',
   },
   listSub: {
     color: theme.textSecondary,
-    fontSize: 12,
+    fontSize: 11,
     marginTop: 2,
   },
   listSize: {
     color: theme.textSecondary,
-    fontSize: 13,
-    width: 90,
+    fontSize: 12,
+    width: 78,
     textAlign: 'right',
+    flexShrink: 0,
   },
   rowMenuBtn: {
     backgroundColor: theme.surfaceElevated,
     borderWidth: 1,
     borderColor: theme.border,
     borderRadius: 6,
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 6,
+    flexShrink: 0,
   },
   rowMenuBtnText: {
     color: theme.text,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
   },
   center: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 12,
+    gap: 10,
+    paddingHorizontal: 20,
   },
   emptyText: {
     color: theme.textSecondary,
-    fontSize: 15,
+    fontSize: 14,
+    textAlign: 'center',
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.72)',
+    backgroundColor: 'rgba(0,0,0,0.75)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalCard: {
-    width: 420,
+    width: 400,
     backgroundColor: theme.surface,
     borderWidth: 1,
     borderColor: theme.border,
     borderRadius: theme.radiusLg,
-    padding: 22,
+    padding: 20,
   },
   modalTitle: {
     color: theme.text,
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '800',
   },
   modalSub: {
     color: theme.textSecondary,
     fontSize: 12,
     marginTop: 4,
-    marginBottom: 16,
+    marginBottom: 14,
   },
   modalActions: {
-    gap: 8,
+    gap: 7,
   },
   modalBtn: {
     backgroundColor: theme.surfaceElevated,
     borderWidth: 2,
     borderColor: theme.border,
     borderRadius: theme.radiusSm,
-    paddingVertical: 11,
+    paddingVertical: 9,
     paddingHorizontal: 14,
   },
   modalDangerBtn: {
@@ -851,7 +969,7 @@ const styles = StyleSheet.create({
   },
   modalBtnText: {
     color: theme.text,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
   },
   modalInput: {
@@ -860,10 +978,10 @@ const styles = StyleSheet.create({
     borderColor: theme.border,
     borderRadius: theme.radiusSm,
     color: theme.text,
-    padding: 12,
-    marginTop: 14,
-    marginBottom: 18,
-    fontSize: 15,
+    padding: 10,
+    marginTop: 12,
+    marginBottom: 16,
+    fontSize: 14,
   },
   promptBtns: {
     flexDirection: 'row',
@@ -887,13 +1005,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: 'rgba(17,22,31,0.82)',
+    backgroundColor: 'rgba(17,22,31,0.85)',
     paddingHorizontal: 24,
-    paddingVertical: 14,
+    paddingVertical: 12,
   },
   imageTitle: {
     color: theme.text,
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
     flex: 1,
     marginRight: 16,
