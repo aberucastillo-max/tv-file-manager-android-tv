@@ -253,12 +253,9 @@ function TVFileManagerMain() {
   };
 
   const handleStartWifi = async (targetDir: string | null) => {
-    try {
-      const info = await WifiTransferAPI.startServer(targetDir, 8080);
-      setWifiServer(info);
-    } catch {
-      // Handled silently
-    }
+    const info = await WifiTransferAPI.startServer(targetDir, 8899);
+    setWifiServer(info);
+    return info;
   };
 
   const handleStopWifi = async () => {

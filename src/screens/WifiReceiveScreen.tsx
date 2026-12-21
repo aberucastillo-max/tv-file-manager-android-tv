@@ -1,5 +1,5 @@
 import React, {useState} from 'react';
-import {FlatList, StyleSheet, Text, View} from 'react-native';
+import {FlatList, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {QrCodeView} from '../components/QrCodeView';
 import {TVFocusable} from '../components/TVFocusable';
 import {FileManagerAPI, formatBytes} from '../native/fileManager';
@@ -10,7 +10,7 @@ interface WifiReceiveScreenProps {
   volumes: StorageVolume[];
   serverInfo: WifiServerInfo | null;
   receivedFiles: ReceivedFile[];
-  onStartServer: (targetDir: string | null) => void;
+  onStartServer: (targetDir: string | null) => Promise<WifiServerInfo>;
   onStopServer: () => void;
   onOpenFolder: (path: string) => void;
   onPlayVideo: (video: VideoItem) => void;
@@ -26,7 +26,20 @@ export const WifiReceiveScreen: React.FC<WifiReceiveScreenProps> = ({
   onPlayVideo,
 }) => {
   const [selectedTarget, setSelectedTarget] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+
+  const handleStartPress = async () => {
+    setStarting(true);
+    setStatus(null);
+    try {
+      await onStartServer(selectedTarget);
+    } catch (e: any) {
+      setStatus(`No se pudo iniciar el servidor Wi-Fi: ${e?.message || 'Error desconocido'}`);
+    } finally {
+      setStarting(false);
+    }
+  };
 
   const targets = [
     {label: 'Descargas / TV_Recibidos (Interno)', path: null as string | null},
@@ -57,15 +70,17 @@ export const WifiReceiveScreen: React.FC<WifiReceiveScreenProps> = ({
 
       <View style={styles.bodyRow}>
         {/* Left: Server control + QR code */}
-        <View style={styles.leftCard}>
+        <ScrollView
+          style={styles.leftCard}
+          contentContainerStyle={{paddingBottom: 12}}
+          showsVerticalScrollIndicator={false}>
           <Text style={styles.sectionLabel}>CARPETA DE DESTINO</Text>
           <View style={styles.targetList}>
-            {targets.map((t, i) => {
+            {targets.map(t => {
               const active = selectedTarget === t.path;
               return (
                 <TVFocusable
                   key={t.label}
-                  hasTVPreferredFocus={i === 0}
                   onPress={() => setSelectedTarget(t.path)}
                   style={[styles.targetBtn, active && styles.targetBtnActive]}>
                   <Text
@@ -85,12 +100,19 @@ export const WifiReceiveScreen: React.FC<WifiReceiveScreenProps> = ({
           <View style={styles.serverBtnRow}>
             {!serverInfo ? (
               <TVFocusable
-                onPress={() => onStartServer(selectedTarget)}
+                hasTVPreferredFocus
+                disabled={starting}
+                onPress={handleStartPress}
                 style={styles.startBtn}>
-                <Text style={styles.startBtnText}>▶ Iniciar recepción Wi-Fi</Text>
+                <Text style={styles.startBtnText}>
+                  {starting ? 'Iniciando servidor...' : '▶ Iniciar recepción Wi-Fi'}
+                </Text>
               </TVFocusable>
             ) : (
-              <TVFocusable onPress={onStopServer} style={styles.stopBtn}>
+              <TVFocusable
+                hasTVPreferredFocus
+                onPress={onStopServer}
+                style={styles.stopBtn}>
                 <Text style={styles.stopBtnText}>■ Detener servidor</Text>
               </TVFocusable>
             )}
@@ -99,25 +121,25 @@ export const WifiReceiveScreen: React.FC<WifiReceiveScreenProps> = ({
           {serverInfo ? (
             <View style={styles.qrBox}>
               <View style={styles.qrWrap}>
-                <QrCodeView value={serverInfo.url} size={156} backgroundColor="#FFFFFF" color="#11161F" />
+                <QrCodeView value={serverInfo.url} size={126} backgroundColor="#FFFFFF" color="#11161F" />
               </View>
               <Text style={styles.qrHint}>
-                Escanea con tu teléfono o abre esta dirección:
+                Escanea con tu teléfono o abre esta URL:
               </Text>
               <Text style={styles.urlText}>{serverInfo.url}</Text>
-              <Text style={styles.destText} numberOfLines={1}>
-                Guardando en: {serverInfo.targetDir}
+              <Text style={styles.destText} numberOfLines={2}>
+                Destino: {serverInfo.targetDir}
               </Text>
             </View>
           ) : (
             <View style={styles.idleBox}>
               <Text style={styles.idleIcon}>📡</Text>
               <Text style={styles.idleText}>
-                Pulsa "Iniciar recepción Wi-Fi" para generar el código QR y recibir archivos desde tu celular.
+                Pulsa "Iniciar recepción Wi-Fi" para generar el QR y recibir archivos desde tu celular.
               </Text>
             </View>
           )}
-        </View>
+        </ScrollView>
 
         {/* Right: Live Received Files */}
         <View style={styles.rightCard}>
@@ -205,33 +227,37 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: theme.bg,
-    padding: 26,
+    paddingTop: 18,
+    paddingBottom: 16,
+    paddingLeft: 16,
+    paddingRight: 28,
   },
   header: {
-    marginBottom: 20,
+    marginBottom: 14,
   },
   title: {
     color: theme.text,
-    fontSize: 26,
+    fontSize: 22,
     fontWeight: '800',
   },
   subtitle: {
     color: theme.textSecondary,
-    fontSize: 13,
-    marginTop: 4,
+    fontSize: 12,
+    marginTop: 3,
   },
   bodyRow: {
     flex: 1,
     flexDirection: 'row',
-    gap: 18,
+    gap: 14,
   },
   leftCard: {
-    width: 390,
+    width: 320,
+    flexGrow: 0,
     backgroundColor: theme.surface,
     borderWidth: 1,
     borderColor: theme.border,
     borderRadius: theme.radiusLg,
-    padding: 18,
+    padding: 14,
   },
   rightCard: {
     flex: 1,

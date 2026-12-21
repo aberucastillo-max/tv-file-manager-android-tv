@@ -30,44 +30,83 @@ class WifiTransferModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun startServer(targetDirPath: String?, port: Int, promise: Promise) {
-        try {
-            stopServerInternal()
-            val dir = if (!targetDirPath.isNullOrBlank()) {
-                File(targetDirPath)
-            } else {
-                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "TV_Recibidos")
-            }
-            if (!dir.exists()) dir.mkdirs()
-
-            val actualPort = if (port > 0) port else 8080
-            val ip = resolveLocalIpv4()
-            val newServer = UploadHttpServer(actualPort, dir) { savedFile ->
-                val payload = Arguments.createMap().apply {
-                    putString("name", savedFile.name)
-                    putString("path", savedFile.absolutePath)
-                    putDouble("size", savedFile.length().toDouble())
-                    putString("extension", savedFile.extension.lowercase(Locale.ROOT))
-                    putDouble("timestamp", System.currentTimeMillis().toDouble())
+        Thread {
+            try {
+                stopServerInternal()
+                var dir = if (!targetDirPath.isNullOrBlank()) {
+                    File(targetDirPath)
+                } else {
+                    File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "TV_Recibidos"
+                    )
                 }
-                if (reactContext.hasActiveReactInstance()) {
-                    reactContext
-                        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-                        .emit("onFileReceived", payload)
+                if (!dir.exists() && !dir.mkdirs()) {
+                    // Fallback to app-specific external downloads dir if public Downloads is restricted
+                    val fallback = File(
+                        reactContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                            ?: reactContext.filesDir,
+                        "TV_Recibidos"
+                    )
+                    if (!fallback.exists()) fallback.mkdirs()
+                    dir = fallback
                 }
-            }
-            newServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
-            server = newServer
 
-            val info = Arguments.createMap().apply {
-                putString("ip", ip)
-                putInt("port", actualPort)
-                putString("url", "http://$ip:$actualPort")
-                putString("targetDir", dir.absolutePath)
+                val candidatePorts = linkedSetOf(
+                    if (port > 0) port else 8899,
+                    8899,
+                    8088,
+                    8765,
+                    8080,
+                    0
+                )
+
+                var startedServer: UploadHttpServer? = null
+                var lastError: Exception? = null
+                val finalDir = dir
+
+                for (p in candidatePorts) {
+                    try {
+                        val candidate = UploadHttpServer(p, finalDir) { savedFile ->
+                            val payload = Arguments.createMap().apply {
+                                putString("name", savedFile.name)
+                                putString("path", savedFile.absolutePath)
+                                putDouble("size", savedFile.length().toDouble())
+                                putString("extension", savedFile.extension.lowercase(Locale.ROOT))
+                                putDouble("timestamp", System.currentTimeMillis().toDouble())
+                            }
+                            if (reactContext.hasActiveReactInstance()) {
+                                reactContext
+                                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                                    .emit("onFileReceived", payload)
+                            }
+                        }
+                        candidate.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+                        startedServer = candidate
+                        break
+                    } catch (ex: Exception) {
+                        lastError = ex
+                    }
+                }
+
+                val activeServer = startedServer
+                    ?: throw (lastError ?: RuntimeException("No se pudo abrir ningún puerto Wi-Fi"))
+
+                server = activeServer
+                val listeningPort = activeServer.listeningPort
+                val ip = resolveLocalIpv4()
+
+                val info = Arguments.createMap().apply {
+                    putString("ip", ip)
+                    putInt("port", listeningPort)
+                    putString("url", "http://$ip:$listeningPort")
+                    putString("targetDir", finalDir.absolutePath)
+                }
+                promise.resolve(info)
+            } catch (e: Exception) {
+                promise.reject("SERVER_START_ERROR", e.message ?: "Error al iniciar servidor Wi-Fi", e)
             }
-            promise.resolve(info)
-        } catch (e: Exception) {
-            promise.reject("SERVER_START_ERROR", e.message, e)
-        }
+        }.start()
     }
 
     @ReactMethod
@@ -85,22 +124,31 @@ class WifiTransferModule(private val reactContext: ReactApplicationContext) :
     }
 
     private fun resolveLocalIpv4(): String {
+        var fallbackIp: String? = null
         try {
             val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
                 if (iface.isLoopback || !iface.isUp) continue
+                val ifaceName = iface.name.lowercase(Locale.ROOT)
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        return addr.hostAddress ?: "127.0.0.1"
+                        val host = addr.hostAddress ?: continue
+                        if (host.startsWith("169.254.")) continue
+                        if (ifaceName.startsWith("wlan") || ifaceName.startsWith("eth") ||
+                            host.startsWith("192.168.") || host.startsWith("10.")
+                        ) {
+                            return host
+                        }
+                        if (fallbackIp == null) fallbackIp = host
                     }
                 }
             }
         } catch (_: Exception) {
         }
-        return "127.0.0.1"
+        return fallbackIp ?: "127.0.0.1"
     }
 
     override fun onHostResume() {}
