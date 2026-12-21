@@ -44,15 +44,15 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Debug APK
+      - name: Build Standalone Release APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleRelease --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: TV-File-Manager-AndroidTV-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/release/app-release.apk
 
       - name: Publish APK to GitHub Release
         uses: softprops/action-gh-release@v2
@@ -60,7 +60,7 @@ jobs:
           tag_name: latest-apk
           name: TV File Manager (Android TV APK)
           body: |
-            APK compilado automáticamente desde GitHub Actions para Android TV / Google TV.
-            Descarga `app-debug.apk` e instálalo en tu TV.
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+            APK standalone compilado automáticamente desde GitHub Actions para Android TV / Google TV (incluye el bundle JS y no requiere Metro).
+            Descarga `app-release.apk` e instálalo directamente en tu TV.
+          files: android/app/build/outputs/apk/release/app-release.apk
           make_latest: true
